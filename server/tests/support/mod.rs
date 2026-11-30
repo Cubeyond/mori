@@ -15,6 +15,7 @@ use axum::{
 use http_body_util::BodyExt;
 use mori::{
     app::{AppState, Config},
+    features::auth,
     http,
     infra::storage::Storage,
 };
@@ -107,7 +108,6 @@ pub async fn setup() -> (AppState, Router, tempfile::TempDir) {
         max_upload_bytes: 1_000_000_000,
         max_image_upload_bytes: 104_857_600,
         admin_username: "root".into(),
-        admin_password: Some("a-long-test-password".into()),
         video_extensions: vec!["mp4".into(), "webm".into(), "mov".into()],
         image_extensions: vec![
             "jpg".into(),
@@ -123,6 +123,9 @@ pub async fn setup() -> (AppState, Router, tempfile::TempDir) {
         icloud_dir: None,
     };
     let state = AppState::new(config).await.unwrap();
+    auth::set_password(&state.db, "root", "a-long-test-password".into())
+        .await
+        .unwrap();
     state
         .storage
         .install(Storage::new(&storage_settings(), &state.config).unwrap());

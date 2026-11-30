@@ -574,6 +574,27 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/auth/password": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Replace the administrator password and rotate the requesting browser's session.
+         * @description # Errors
+         *     Returns authentication, Origin, CSRF, password validation, retry-limit, or database errors.
+         */
+        put: operations["put_v1_auth_password"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/auth/session": {
         parameters: {
             query?: never;
@@ -938,6 +959,13 @@ export interface components {
         PartUrl: {
             /** @description Short-lived presigned URL scoped to one upload part. */
             url: string;
+        };
+        /** @description Current credentials and the replacement password submitted by the administrator. */
+        PasswordChange: {
+            /** @description Password used to prove control of the administrator account. */
+            current_password: string;
+            /** @description Replacement password, stored only as an Argon2id hash. */
+            new_password: string;
         };
         /** @description One trusted phone option, identified by the worker's opaque value. */
         PhoneChoice: {
@@ -2164,6 +2192,57 @@ export interface operations {
         responses: {
             /** @description Session revoked */
             204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    put_v1_auth_password: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PasswordChange"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Session"];
+                };
+            };
+            /** @description Invalid password length */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Log in required or session expired */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Invalid Origin, CSRF token, or current password */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Try later */
+            429: {
                 headers: {
                     [name: string]: unknown;
                 };

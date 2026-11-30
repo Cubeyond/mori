@@ -128,6 +128,7 @@ fn page_title(path: &str, album: Option<&AlbumPage>) -> String {
         "/videos" | "/gallery" => Some("Gallery"),
         "/albums" => Some("Albums"),
         "/settings/preferences" => Some("Preferences"),
+        "/settings/account" => Some("Account"),
         "/settings/storage" => Some("Storage"),
         "/settings/icloud" => Some("iCloud Photos"),
         _ => album.map(|page| page.album.name.as_str()),

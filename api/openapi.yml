@@ -884,6 +884,38 @@ paths:
       - csrf: []
         origin: []
         session: []
+  /v1/auth/password:
+    put:
+      summary: Replace the administrator password and rotate the requesting browser's session.
+      description: |-
+        # Errors
+        Returns authentication, Origin, CSRF, password validation, retry-limit, or database errors.
+      operationId: put_v1_auth_password
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PasswordChange'
+        required: true
+      responses:
+        '200':
+          description: ''
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Session'
+        '400':
+          description: Invalid password length
+        '401':
+          description: Log in required or session expired
+        '403':
+          description: Invalid Origin, CSRF token, or current password
+        '429':
+          description: Try later
+      security:
+      - csrf: []
+        origin: []
+        session: []
   /v1/auth/session:
     get:
       summary: Report session validity and its associated CSRF token.
@@ -1511,6 +1543,19 @@ components:
         url:
           type: string
           description: Short-lived presigned URL scoped to one upload part.
+    PasswordChange:
+      type: object
+      description: Current credentials and the replacement password submitted by the administrator.
+      required:
+      - current_password
+      - new_password
+      properties:
+        current_password:
+          type: string
+          description: Password used to prove control of the administrator account.
+        new_password:
+          type: string
+          description: Replacement password, stored only as an Argon2id hash.
     PhoneChoice:
       type: object
       description: One trusted phone option, identified by the worker's opaque value.

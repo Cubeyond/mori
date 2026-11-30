@@ -39,6 +39,9 @@ enum Command {
         )]
         /// SQLite metadata connection URL.
         database_url: String,
+        /// Administrator name used when first creating the account.
+        #[arg(long, env = "MORI_ADMIN_USERNAME", default_value = "root")]
+        admin_username: String,
     },
 }
 
@@ -59,30 +62,17 @@ async fn main() -> anyhow::Result<()> {
             }
             std::fs::write(output, spec)?;
         }
-        Command::SetPassword { database_url } => {
+        Command::SetPassword {
+            database_url,
+            admin_username,
+        } => {
             use std::io::Read;
-            eprintln!("Read administrator password from stdin (minimum 12 characters).");
+            eprintln!("Read administrator password from stdin (12–1024 bytes).");
             let mut password = String::new();
             std::io::stdin().read_to_string(&mut password)?;
-            let password = password.trim_end_matches(['\r', '\n']);
-            anyhow::ensure!(
-                password.len() >= 12 && password.len() <= 1024,
-                "password must be 12..=1024 bytes"
-            );
-            let hash = auth::hash_password(password)?;
+            password.truncate(password.trim_end_matches(['\r', '\n']).len());
             let db = db::connect(&database_url).await?;
-            let mut tx = db.begin().await?;
-            sqlx::query(
-                r"INSERT INTO admin(id, password_hash) VALUES(1, ?) ON CONFLICT(id) DO UPDATE
-SET password_hash=excluded.password_hash",
-            )
-            .bind(hash)
-            .execute(&mut *tx)
-            .await?;
-            sqlx::query("DELETE FROM sessions")
-                .execute(&mut *tx)
-                .await?;
-            tx.commit().await?;
+            auth::set_password(&db, &admin_username, password).await?;
             eprintln!("Administrator password updated; sessions revoked.");
         }
         Command::Serve(config) => {

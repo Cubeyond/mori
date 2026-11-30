@@ -1,59 +1,67 @@
 // SPDX-FileCopyrightText: 2026 Cubeyond
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-//! Environment-driven single-administrator provisioning without storing plaintext passwords.
+//! Administrator name configuration and operator password setup.
 
-use super::hash_password;
-use argon2::{Argon2, PasswordHash, PasswordVerifier};
+use super::{hash_password, valid_new_password};
 use sqlx::SqlitePool;
 
-/// Apply configured credentials, retaining sessions when credentials are unchanged.
+/// Validate the configured administrator name.
 ///
 /// # Errors
-/// Returns password-worker, hashing, or database errors.
-pub async fn configure(
-    pool: &SqlitePool,
-    username: &str,
-    password: Option<String>,
-) -> anyhow::Result<()> {
-    let stored: Option<(String, String)> =
-        sqlx::query_as("SELECT username,password_hash FROM admin WHERE id=1")
-            .fetch_optional(pool)
-            .await?;
-    let current = stored.as_ref().map(|record| record.1.clone());
-    let replacement = if let Some(password) = password {
-        tokio::task::spawn_blocking(move || -> anyhow::Result<Option<String>> {
-            let unchanged = current.as_ref().is_some_and(|value| {
-                PasswordHash::new(value).is_ok_and(|hash| {
-                    Argon2::default()
-                        .verify_password(password.as_bytes(), &hash)
-                        .is_ok()
-                })
-            });
-            if unchanged {
-                Ok(None)
-            } else {
-                Ok(Some(hash_password(&password)?))
-            }
-        })
-        .await??
-    } else {
-        None
-    };
-    let renamed = stored.as_ref().is_some_and(|record| record.0 != username);
-    if replacement.is_none() && !renamed {
-        return Ok(());
-    }
+/// Returns an error for an empty, oversized, or control-character name.
+pub fn validate_username(username: &str) -> anyhow::Result<()> {
+    anyhow::ensure!(
+        !username.is_empty() && username.len() <= 64 && !username.chars().any(char::is_control),
+        "MORI_ADMIN_USERNAME must contain 1-64 bytes without control characters"
+    );
+    Ok(())
+}
+
+/// Apply the configured administrator name and revoke sessions only when it changes.
+///
+/// # Errors
+/// Returns database errors.
+pub async fn configure_username(pool: &SqlitePool, username: &str) -> anyhow::Result<()> {
     let mut transaction = pool.begin().await?;
-    if let Some(hash) = replacement {
-        sqlx::query("INSERT INTO admin(id,username,password_hash) VALUES(1,?,?) ON CONFLICT(id) DO UPDATE SET username=excluded.username,password_hash=excluded.password_hash")
-            .bind(username).bind(hash).execute(&mut *transaction).await?;
-    } else {
-        sqlx::query("UPDATE admin SET username=? WHERE id=1")
-            .bind(username)
+    let updated = sqlx::query("UPDATE admin SET username=? WHERE id=1 AND username<>?")
+        .bind(username)
+        .bind(username)
+        .execute(&mut *transaction)
+        .await?;
+    if updated.rows_affected() != 0 {
+        sqlx::query("DELETE FROM sessions")
             .execute(&mut *transaction)
             .await?;
     }
+    transaction.commit().await?;
+    Ok(())
+}
+
+/// Initialize or reset the password through the trusted operator command.
+///
+/// # Errors
+/// Returns credential validation, password-worker, hashing, or database errors.
+pub async fn set_password(
+    pool: &SqlitePool,
+    username: &str,
+    password: String,
+) -> anyhow::Result<()> {
+    validate_username(username)?;
+    anyhow::ensure!(
+        valid_new_password(&password),
+        "password must be 12..=1024 bytes"
+    );
+    let hash = tokio::task::spawn_blocking(move || hash_password(&password)).await??;
+    let mut transaction = pool.begin().await?;
+    sqlx::query(
+        "INSERT INTO admin(id,username,password_hash) VALUES(1,?,?) \
+         ON CONFLICT(id) DO UPDATE SET password_hash=excluded.password_hash",
+    )
+    .bind(username)
+    .bind(hash)
+    .execute(&mut *transaction)
+    .await?;
     sqlx::query("DELETE FROM sessions")
         .execute(&mut *transaction)
         .await?;

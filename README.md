@@ -58,19 +58,25 @@ curl -fsSL https://raw.githubusercontent.com/Cubeyond/mori/main/.env.example -o 
 chmod 600 .env
 ```
 
-Edit `.env`: set `MORI_PUBLIC_URL` to your exact HTTPS origin and replace `MORI_ADMIN_PASSWORD` with a unique random password of at least 12 characters. The default username is `root`.
+Set `MORI_PUBLIC_URL` in `.env` to your exact HTTPS origin. The default username is `root`.
 
 ```dotenv
 MORI_PUBLIC_URL=https://media.example.com
 MORI_ADMIN_USERNAME=root
-MORI_ADMIN_PASSWORD=replace-with-a-long-random-password
 ```
 
-Then start Mori:
+On a new installation, set a unique administrator password of 12–1024 bytes and start Mori.
 
 ```sh
+printf 'Mori administrator password: '
+IFS= read -rs mori_password
+printf '\n'
+printf '%s\n' "$mori_password" | docker compose run --rm -T mori set-password
+unset mori_password
 docker compose up -d --pull always
 ```
+
+Change your password any time under **Settings → Account**. If you forget your password, run the password setup command again on the server to reset it and sign out all sessions.
 
 The default listener is `127.0.0.1:3000`. For a local-only trial, set `MORI_PUBLIC_URL=http://localhost:3000` and open that address.
 
@@ -105,7 +111,7 @@ Pull and run the newest published image:
 docker compose up -d --pull always
 ```
 
-Keep the `metadata` data volume when updating. Back up both this volume and your S3 bucket: Mori needs its saved library information and encryption key to restore your connection.
+Keep the `metadata` data volume when updating. The saved administrator password continues to work. When upgrading from a version that uses `MORI_ADMIN_PASSWORD`, remove its entry from `.env` and use the current `compose.yml` or remove the corresponding environment entry from your own Compose file. Back up both the volume and your S3 bucket to retain your library information and encryption key.
 
 The default upload limits are **1 GB per video** and **100 MiB per image**. You can change them in your `.env` file. Mori currently supports a single administrator; images and videos are stored in Amazon S3.
 

@@ -4,7 +4,14 @@
 <script lang="ts">
   /** The desktop sidebar and full-page mobile navigation share destinations and active-route semantics. */
   import { resolve } from '$app/paths';
-  import { Images, Library, Settings2, HardDrive, Cloud } from '@lucide/svelte';
+  import {
+    Images,
+    Library,
+    Settings2,
+    HardDrive,
+    Cloud,
+    UserRound,
+  } from '@lucide/svelte';
   /** Mobile navigation follows the same routes with larger touch rows. */
   let {
     path,
@@ -57,6 +64,13 @@
       onclick={onfollow}
     >
       <Cloud size={22} /><span>iCloud Photos</span>
+    </a>
+    <a
+      href={resolve('/settings/account')}
+      aria-current={path === '/settings/account' ? 'page' : undefined}
+      onclick={onfollow}
+    >
+      <UserRound size={22} /><span>Account</span>
     </a>
   </nav>
 </div>

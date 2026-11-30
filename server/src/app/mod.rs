@@ -49,9 +49,6 @@ pub struct Config {
     /// Single administrator name, provisioned through Compose environment settings.
     #[arg(long, env = "MORI_ADMIN_USERNAME", default_value = "root")]
     pub admin_username: String,
-    /// Optional environment-provisioned password; plaintext is discarded after startup.
-    #[arg(long, env = "MORI_ADMIN_PASSWORD", hide_env_values = true)]
-    pub admin_password: Option<String>,
     /// Maximum bytes per video upload; the default is one decimal gigabyte.
     #[arg(long, env = "MORI_MAX_UPLOAD_BYTES", default_value_t = 1_000_000_000)]
     pub max_upload_bytes: i64,
@@ -112,19 +109,7 @@ impl Config {
                 "MORI_MAX_IMAGE_UPLOAD_BYTES must be 16..=5000000000 for S3 CopyObject publication"
             );
         }
-        if self.admin_username.is_empty()
-            || self.admin_username.len() > 64
-            || self.admin_username.chars().any(char::is_control)
-        {
-            bail!("MORI_ADMIN_USERNAME must contain 1-64 bytes without control characters");
-        }
-        if self
-            .admin_password
-            .as_ref()
-            .is_some_and(|password| !(12..=1024).contains(&password.len()))
-        {
-            bail!("MORI_ADMIN_PASSWORD must contain 12-1024 bytes");
-        }
+        crate::features::auth::validate_username(&self.admin_username)?;
         for extension in &mut self.video_extensions {
             *extension = extension.trim().to_ascii_lowercase();
             if extension.is_empty()
@@ -183,7 +168,7 @@ pub struct AppState {
     pub storage: StorageManager,
     /// Validated immutable runtime configuration.
     pub config: Arc<Config>,
-    /// Concurrency budget for memory-intensive password verification.
+    /// Concurrency budget for memory-intensive password verification and hashing.
     pub password_slots: Arc<Semaphore>,
     /// Concurrency budget retained for each private response stream.
     pub preview_slots: Arc<Semaphore>,
@@ -195,7 +180,7 @@ pub struct AppState {
     pub script_csp: Arc<String>,
     /// Public corresponding source for this running version, never instance data.
     pub source_url: Arc<String>,
-    /// Bounded login-failure count and earliest permitted retry timestamp.
+    /// Bounded password-failure count and earliest permitted retry timestamp.
     pub login_backoff: Arc<tokio::sync::Mutex<(u32, i64)>>,
     /// Wake the single storage worker when an HTTP mutation schedules new work.
     pub job_wakeup: Arc<tokio::sync::Notify>,
@@ -228,8 +213,7 @@ impl AppState {
             .unwrap_or_default();
         let script_csp = Arc::new(inline_script_hashes(&html));
         let db = db::connect(&config.database_url).await?;
-        crate::features::auth::configure(&db, &config.admin_username, config.admin_password.take())
-            .await?;
+        crate::features::auth::configure_username(&db, &config.admin_username).await?;
         let storage = StorageManager::load(&db, &config).await?;
         Ok(Self {
             icloud: crate::features::icloud::SyncControl::default(),

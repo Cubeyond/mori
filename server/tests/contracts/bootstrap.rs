@@ -16,6 +16,7 @@ async fn settings_pages_have_initial_titles() {
     let (_, router, _directory) = setup().await;
     for (path, title) in [
         ("/settings/preferences", "Preferences"),
+        ("/settings/account", "Account"),
         ("/settings/storage", "Storage"),
     ] {
         let response = router
