@@ -15,7 +15,10 @@ RUN git apply --unidiff-zero /tmp/rclone.patch \
     && CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /usr/local/bin/rclone /tmp/rclone-main.go
 
 FROM debian:bookworm-slim
-RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates ffmpeg libvips-tools python3 tzdata \
+# The Bookworm decoder rejects newer iPhone HEIC auxiliary-image references.
+RUN printf '%s\n' 'deb http://deb.debian.org/debian bookworm-backports main' > /etc/apt/sources.list.d/heif-backports.list \
+    && apt-get update \
+    && apt-get install -y --no-install-recommends ca-certificates ffmpeg libheif1/bookworm-backports libvips-tools python3 tzdata \
     && rm -rf /var/lib/apt/lists/* \
     && install -d -m 700 -o 10001 -g 10001 /icloud \
     && install -m 600 -o 10001 -g 10001 /dev/null /icloud/.worker-volume
