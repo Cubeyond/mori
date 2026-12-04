@@ -5,9 +5,10 @@ packages:
 minimumReleaseAgeExclude:
   - mediabunny@1.65.1
 
-# Replace vulnerable transitive glob matching without loosening typed linting.
+# Use patched versions of the transitive lint tooling dependencies.
 overrides:
-  minimatch@>=7.0.0 <11.0.1: ^11.0.1
+  cross-spawn@>=7.0.0 <7.1.0: ^7.1.0
+  minimatch@>=7.0.0 <11.0.8: ^11.0.8
 
 # Complete the generator dependency declarations so skipLibCheck can stay disabled.
 packageExtensions:
