@@ -79,6 +79,20 @@ export class CollectionSearch {
       has_more: page.has_more || offset + depth < page.videos.length,
     };
   }
+  /** Append from a contiguous window, reopening it if a sync moved the offset. */
+  async append(
+    query: string,
+    videos: CollectionPage['videos'],
+    total: number,
+    signal: AbortSignal,
+  ): Promise<CollectionPage> {
+    const offset = videos.length;
+    const next = await this.read(query, offset, 30, signal);
+    const ids = new Set(videos.map(({ id }) => id));
+    if (next.total !== total || next.videos.some(({ id }) => ids.has(id)))
+      return this.read(query, 0, offset + 30, signal, true);
+    return { ...next, videos: [...videos, ...next.videos] };
+  }
   /** Read a bounded window; background refreshes renew a complete catalog rather than one query. */
   async read(
     query: string,

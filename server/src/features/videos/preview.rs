@@ -153,6 +153,25 @@ pub(super) async fn resource(
 ) -> Result<Response> {
     let storage = s.storage.get()?;
     let key = v.content_key(poster);
+    if poster && method == Method::GET && !h.contains_key(header::RANGE) {
+        let permit = stream_permit(s, true).await?;
+        let object = storage
+            .s3
+            .get_object()
+            .bucket(&storage.bucket)
+            .key(&key)
+            .send()
+            .await
+            .map_err(anyhow::Error::from)?;
+        let mut builder = response_headers(v, true);
+        if let Some(length) = object.content_length() {
+            builder = builder.header(header::CONTENT_LENGTH, length);
+        }
+        if let Some(etag) = object.e_tag() {
+            builder = builder.header(header::ETAG, etag);
+        }
+        return stream_body(builder, object.body, permit);
+    }
     let head = storage
         .s3
         .head_object()
@@ -202,11 +221,19 @@ pub(super) async fn resource(
     }
     let permit = stream_permit(s, poster).await?;
     let object = request.send().await.map_err(anyhow::Error::from)?;
-    let stream =
-        ReaderStream::with_capacity(object.body.into_async_read(), 64 * 1024).map(move |chunk| {
-            let _keep_permit = &permit;
-            chunk
-        });
+    stream_body(builder, object.body, permit)
+}
+
+/// Retain the stream's independent capacity permit until the caller finishes the body.
+fn stream_body(
+    builder: axum::http::response::Builder,
+    body: aws_sdk_s3::primitives::ByteStream,
+    permit: OwnedSemaphorePermit,
+) -> Result<Response> {
+    let stream = ReaderStream::with_capacity(body.into_async_read(), 64 * 1024).map(move |chunk| {
+        let _keep_permit = &permit;
+        chunk
+    });
     builder
         .body(Body::from_stream(stream))
         .map_err(|_| bad("Invalid media response"))

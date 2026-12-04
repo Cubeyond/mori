@@ -1,0 +1,125 @@
+--- a/backend/iclouddrive/api/photos.go
++++ b/backend/iclouddrive/api/photos.go
+@@ -2004,0 +2005,38 @@
++// User albums return a relation record alongside each master and asset.
++// The raw record limit therefore does not describe how far to advance in the album.
++func (album *Album) fetchUserAlbum(ctx context.Context, expected int64) ([]*Photo, string, error) {
++	var photos []*Photo
++	var token string
++	seen := make(map[string]struct{})
++	for {
++		rank := len(seen)
++		var page struct {
++			Records   []photoRecord `json:"records"`
++			SyncToken string        `json:"syncToken"`
++		}
++		if err := album.request(ctx, "records/query", album.buildPartitionQuery(rank), &page); err != nil {
++			return nil, "", err
++		}
++		for _, record := range page.Records {
++			if record.RecordType != "CPLMaster" {
++				continue
++			}
++			if _, exists := seen[record.RecordName]; exists {
++				return nil, "", errors.New("incomplete iCloud album: duplicate master while paging")
++			}
++			seen[record.RecordName] = struct{}{}
++		}
++		if len(seen) == rank {
++			break
++		}
++		photos = append(photos, parsePhotoRecords(page.Records)...)
++		if page.SyncToken != "" {
++			token = page.SyncToken
++		}
++	}
++	if int64(len(seen)) < expected {
++		return nil, "", fmt.Errorf("incomplete iCloud album: listed %d of %d items", len(seen), expected)
++	}
++	return photos, token, nil
++}
++
+@@ -2008,0 +2047,3 @@
++	if album.ListType == "CPLContainerRelationLiveByAssetDate" {
++		return album.fetchUserAlbum(ctx, totalPhotos)
++	}
+--- /dev/null
++++ b/backend/iclouddrive/api/mori_pagination_test.go
+@@ -0,0 +1,77 @@
++package api
++
++import (
++	"context"
++	"fmt"
++	"net/http"
++	"testing"
++
++	"github.com/stretchr/testify/require"
++)
++
++func TestMoriUserAlbumPagination(t *testing.T) {
++	for _, available := range []int{282, 250} {
++		t.Run(fmt.Sprint(available), func(t *testing.T) {
++			service := newHTTPTestPhotosService(t, "user-album-pagination", func(w http.ResponseWriter, r *http.Request) {
++				var request struct {
++					Query struct {
++						FilterBy []struct {
++							FieldName  string
++							FieldValue struct{ Value any }
++						}
++					}
++				}
++				if err := readJSONBody(r, &request); err != nil {
++					http.Error(w, "invalid request", http.StatusBadRequest)
++					return
++				}
++				rank := int(request.Query.FilterBy[0].FieldValue.Value.(float64))
++				records := make([]map[string]any, 0)
++				for i := rank; i < min(rank+66, available); i++ {
++					id := fmt.Sprintf("master-%d", i)
++					records = append(records,
++						map[string]any{"recordType": "CPLMaster", "recordName": id, "fields": map[string]any{
++							"filenameEnc":    map[string]any{"type": "STRING", "value": id + ".heic"},
++							"resOriginalRes": map[string]any{"value": map[string]any{"size": 100, "downloadURL": "https://example.test/file"}},
++						}},
++						map[string]any{"recordType": "CPLAsset", "fields": map[string]any{
++							"masterRef": map[string]any{"value": map[string]any{"recordName": id}},
++						}},
++						map[string]any{"recordType": "CPLContainerRelation"},
++					)
++					if i == 66 {
++						fields := records[len(records)-3]["fields"].(map[string]any)
++						fields["resOriginalVidComplRes"] = map[string]any{"value": map[string]any{
++							"size": 120, "downloadURL": "https://example.test/motion",
++						}}
++					}
++				}
++				response := map[string]any{"records": records}
++				if rank+66 < available {
++					response["continuationMarker"] = "next"
++				}
++				writeJSON(t, w, response)
++			})
++			library := &Library{service: service, zoneID: "PrimarySync", area: areaPrivate}
++			album := newUserAlbumForTest(library, "Example", "album")
++			photos, _, err := album.fetchPhotosParallel(context.Background(), 282)
++			if available < 282 {
++				require.ErrorContains(t, err, "incomplete iCloud album")
++				return
++			}
++			require.NoError(t, err)
++			require.Len(t, photos, 283)
++			originals := 0
++			for _, photo := range photos {
++				if photo.ResourceKey == "resOriginalVidComplRes" {
++					require.Equal(t, "master-66", photo.ID)
++					require.Equal(t, "master-66.MOV", photo.Filename)
++					continue
++				}
++				require.Equal(t, fmt.Sprintf("master-%d", originals), photo.ID)
++				originals++
++			}
++			require.Equal(t, 282, originals)
++		})
++	}
++}

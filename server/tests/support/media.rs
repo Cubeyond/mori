@@ -41,6 +41,11 @@ pub struct Media {
     _directory: tempfile::TempDir,
 }
 impl Media {
+    /// Count S3 HEAD and GET requests for this video's private poster.
+    pub fn poster_reads(&self, video: &Video) -> (usize, usize) {
+        self.fixture
+            .reads(&format!("/test-bucket/{}", video.private_poster()))
+    }
     /// Suspend the next object write to exercise concurrent upload transitions.
     pub fn pause_put(&self) -> super::s3::PausedPut {
         self.fixture.pause_put()

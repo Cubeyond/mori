@@ -5,6 +5,8 @@
 
 mod import;
 mod model;
+/// Backfill missing HEIF previews from completed private imports.
+mod posters;
 mod worker;
 
 use self::{
@@ -598,6 +600,10 @@ async fn record_run(
         Ok(report) => {
             let message = if report.deferred {
                 Some("Sync is waiting for CPU, memory or disk space")
+            } else if report.incomplete && retryable {
+                Some("Apple returned an incomplete album listing. A retry is queued")
+            } else if report.incomplete {
+                Some("Apple returned an incomplete album listing. Run Sync now to retry")
             } else if report.failed > 0 && retryable {
                 Some("Some items could not be imported. A retry is queued")
             } else if report.failed > 0 {

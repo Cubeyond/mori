@@ -6,6 +6,7 @@
 use super::{
     Connection,
     model::{AlbumRule, Optimization},
+    posters,
     worker::{WorkerError, call, directory},
 };
 use crate::{
@@ -88,6 +89,8 @@ pub(super) struct Report {
     pub failed: i64,
     /// Resource pressure stopped admission of new work.
     pub deferred: bool,
+    /// Apple ended an album inventory before the reported item count.
+    pub incomplete: bool,
 }
 
 /// Additive pull of selected albums, with one file in the processing pipeline.
@@ -110,6 +113,10 @@ pub(super) async fn sync(
             }
             Err(error @ (WorkerError::Auth | WorkerError::WebAccess | WorkerError::Approval)) => {
                 return Err(error);
+            }
+            Err(WorkerError::Incomplete) => {
+                report.incomplete = true;
+                report.failed += 1;
             }
             Err(_) => report.failed += 1,
         }
@@ -154,7 +161,7 @@ async fn sync_album(
             }
         }
         if !page.more {
-            return Ok(());
+            return posters::backfill(s, &current.account, &rule.album_id).await;
         }
     }
 }
@@ -278,7 +285,7 @@ async fn install(
             Some(&rule.album_id),
         )
         .await?;
-        sqlx::query("INSERT INTO icloud_imports(account,album_id,digest,video_id,upload_id,payload_digest) VALUES(?,?,?,?,?,?) ON CONFLICT(account,album_id,digest) DO UPDATE SET video_id=excluded.video_id,upload_id=excluded.upload_id,payload_digest=excluded.payload_digest")
+        sqlx::query("INSERT INTO icloud_imports(account,album_id,digest,video_id,upload_id,payload_digest) VALUES(?,?,?,?,?,?) ON CONFLICT(account,album_id,digest) DO UPDATE SET video_id=excluded.video_id,upload_id=excluded.upload_id,payload_digest=excluded.payload_digest,poster_unreadable=0")
             .bind(&current.account).bind(&rule.album_id).bind(&prepared.source_digest)
             .bind(&reservation.video_id).bind(&reservation.id).bind(&prepared.payload_digest)
             .execute(&s.db).await?;

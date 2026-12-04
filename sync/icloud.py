@@ -30,6 +30,7 @@ STAGE = WORK / "stage"
 MAX_WORK = int(os.environ.get("MORI_ICLOUD_WORK_BYTES", 8 * 1024**3))
 MAX_MESSAGE = 32 * 1024**2
 FILE_PAGE = 256
+HEIF_EXTENSIONS = ("heic", "heif")
 WEEKDAYS = ("monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday")
 MEDIA_FORMATS = "asf,avi,apng,bmp_pipe,flv,gif,ico,jpeg_pipe,jpegxl_pipe,matroska,webm,mov,mp4,m4a,3gp,3g2,mj2,mpeg,mpegts,ogg,png_pipe,psd_pipe,tiff_pipe,webp_pipe"
 REAUTH_TIMEOUT = 600
@@ -141,6 +142,8 @@ class Remote:
                 raise Failure("credentials") from None
             if "object not found" in message or "directory not found" in message:
                 raise Failure("missing") from None
+            if "incomplete icloud album" in message:
+                raise Failure("incomplete") from None
             raise Failure("unavailable") from None
         except (OSError, ValueError, TimeoutError):
             raise Failure("unavailable") from None
@@ -290,7 +293,8 @@ class Connector:
             session = connection["session"]
             account = connection["account"]
             identity = f"china:{account}" if session.get("region") == "china" else account
-            namespace = hashlib.sha256(identity.encode()).hexdigest()
+            # Re-list albums whose old rclone cache may have skipped ranks.
+            namespace = hashlib.sha256(f"album-rank-v2:{identity}".encode()).hexdigest()
             self.active = Remote("photos", {
                 "type": "iclouddrive", "service": "photos", "apple_id": account,
                 **session,
@@ -340,6 +344,15 @@ class Connector:
         if operation == "remove":
             shutil.rmtree(stage_path(request["stage"]), ignore_errors=True)
             return {}
+        if operation == "poster_stage":
+            work = stage_path(request["stage"])
+            disk_budget(work, request["size"])
+            work.mkdir(exist_ok=True)
+            return {}
+        if operation == "heif_poster":
+            work = stage_path(request["stage"])
+            disk_budget(work, 0)
+            return heif_poster(work / "source", work / "poster.jpg")
         remote = self.reader(request["connection"])
         if operation == "albums":
             return self.response(albums(remote))
@@ -623,6 +636,33 @@ def sha256(path):
         return hashlib.file_digest(file, "sha256").hexdigest()
 
 
+def heif_poster(source, poster):
+    """Read the primary HEIF image with a pixel limit and write a small JPEG."""
+    width = height = 0
+    try:
+        header = subprocess.run(
+            ["vipsheader", "-a", str(source)], stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=5, check=True,
+        ).stdout
+        if b"vips-loader: heifload" not in header:
+            return {"width": width, "height": height, "poster": False}
+        width = int(re.search(rb"(?m)^width: (\d+)$", header)[1])
+        height = int(re.search(rb"(?m)^height: (\d+)$", header)[1])
+        if 0 < width * height <= 50_000_000:
+            subprocess.run(
+                ["vipsthumbnail", "--vips-concurrency=1", "--size", "512x512",
+                 "--output", f"{poster}[Q=85,strip]", str(source)],
+                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL, timeout=20, check=True,
+            )
+            if 4 <= poster.stat().st_size <= 1_048_576:
+                return {"width": width, "height": height, "poster": True}
+    except (OSError, subprocess.SubprocessError, ValueError, TypeError):
+        pass
+    poster.unlink(missing_ok=True)
+    return {"width": width, "height": height, "poster": False}
+
+
 def prepare(remote, request):
     """Download, prepare and persist exactly one resumable upload payload."""
     work = stage_path(request["stage"])
@@ -639,18 +679,23 @@ def prepare(remote, request):
         spare = disk_budget(work, expected)
         source = read_source(remote, request, work)
         source_digest = sha256(source)
-        streams, length = get_probe(source)
-        video = next((stream for stream in streams if stream.get("codec_type") == "video"), {})
-        width, height = dimensions(video)
-        payload, extension = optimized(source, work, request, streams, video, width, height, length, spare)
-        if payload != source:
-            source.unlink()
         poster = work / "poster.jpg"
-        has_poster = bool(width and height and width * height <= 20_000_000 and ffmpeg(
-            payload, poster, ["-map", "0:v:0", "-frames:v", "1", "-vf",
-                              "scale=512:512:force_original_aspect_ratio=decrease:force_divisible_by=2",
-                              "-q:v", "4", "-f", "image2"], 20,
-        ) and 4 <= poster.stat().st_size <= 1_048_576)
+        if request["extension"] in HEIF_EXTENSIONS and not request["video"]:
+            preview = heif_poster(source, poster)
+            width, height, has_poster = preview["width"], preview["height"], preview["poster"]
+            payload, extension, length = source, request["extension"], 0
+        else:
+            streams, length = get_probe(source)
+            video = next((stream for stream in streams if stream.get("codec_type") == "video"), {})
+            width, height = dimensions(video)
+            payload, extension = optimized(source, work, request, streams, video, width, height, length, spare)
+            if payload != source:
+                source.unlink()
+            has_poster = bool(width and height and width * height <= 20_000_000 and ffmpeg(
+                payload, poster, ["-map", "0:v:0", "-frames:v", "1", "-vf",
+                                  "scale=512:512:force_original_aspect_ratio=decrease:force_divisible_by=2",
+                                  "-q:v", "4", "-f", "image2"], 20,
+            ) and 4 <= poster.stat().st_size <= 1_048_576)
         if not has_poster:
             poster.unlink(missing_ok=True)
         value = {

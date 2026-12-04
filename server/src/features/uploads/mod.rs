@@ -429,6 +429,41 @@ pub(super) async fn store_poster(s: &AppState, id: &str, body: Bytes) -> Result<
             "Poster must be uploaded before completion",
         ));
     }
+    put_poster(s, &v, body).await?;
+    sqlx::query("UPDATE videos SET poster=1 WHERE id=? AND state='uploading'")
+        .bind(id)
+        .execute(&s.db)
+        .await?;
+    Ok(())
+}
+
+/// Attach a preview to a completed private import without modifying its original.
+pub(super) async fn store_imported_poster(
+    s: &AppState,
+    id: &str,
+    body: Bytes,
+    width: i64,
+    height: i64,
+) -> Result<()> {
+    let _transition = s.upload_lifecycle.lock(id).await;
+    let v = videos::get(s, id).await?;
+    if v.state != "ready" || v.visibility != "private" || v.poster != 0 {
+        return Ok(());
+    }
+    put_poster(s, &v, body).await?;
+    sqlx::query(
+        "UPDATE videos SET poster=1,width=?,height=? WHERE id=? AND state='ready' AND visibility='private'",
+    )
+    .bind(width)
+    .bind(height)
+    .bind(id)
+    .execute(&s.db)
+    .await?;
+    Ok(())
+}
+
+/// Store a bounded JPEG at the media's existing private preview key.
+async fn put_poster(s: &AppState, v: &videos::Video, body: Bytes) -> Result<()> {
     if body.len() > 1_048_576 || body.len() < 4 || body[..3] != [255, 216, 255] {
         return Err(bad("A JPEG poster up to 1 MiB is required"));
     }
@@ -443,10 +478,6 @@ pub(super) async fn store_poster(s: &AppState, id: &str, body: Bytes) -> Result<
         .send()
         .await
         .map_err(anyhow::Error::from)?;
-    sqlx::query("UPDATE videos SET poster=1 WHERE id=? AND state='uploading'")
-        .bind(id)
-        .execute(&s.db)
-        .await?;
     Ok(())
 }
 /// Return authenticated progress for a durable upload or background job.

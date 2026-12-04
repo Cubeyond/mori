@@ -75,6 +75,25 @@ void test('authoritative refresh renews names and counts; scope changes discard 
   assert.equal(search.cached('After'), null);
   assert.equal(search.complete, false);
 });
+void test('appending reconciles offsets shifted by a background import', async () => {
+  const rows = Array.from({ length: 65 }, (_, i) => videoFixture(i));
+  const read: PageReader = (offset, limit) =>
+    Promise.resolve({
+      videos: rows.slice(offset, offset + limit),
+      total: rows.length,
+      has_more: offset + limit < rows.length,
+    });
+  const search = new CollectionSearch(read);
+  const signal = new AbortController().signal;
+  const first = await search.read('', 0, 30, signal);
+  rows.unshift(videoFixture(65));
+  const combined = await search.append('', first.videos, first.total, signal);
+  assert.equal(combined.total, 66);
+  assert.deepEqual(
+    combined.videos.map(({ id }) => id),
+    rows.slice(0, 60).map(({ id }) => id),
+  );
+});
 void test('an aborted or invalidated response cannot repopulate the cache', async () => {
   const resolvers: (() => void)[] = [];
   const read: PageReader = async () => {

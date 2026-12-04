@@ -28,7 +28,7 @@ async fn provider(
     downloads: Arc<AtomicUsize>,
     web_access_missing: Arc<AtomicBool>,
 ) {
-    let bytes = include_bytes!("../fixtures/image.jpg");
+    let bytes = include_bytes!("../fixtures/icloud-heic.heic");
     let digest = hex::encode(Sha256::digest(bytes));
     loop {
         let (mut socket, _) = listener.accept().await.unwrap();
@@ -54,7 +54,7 @@ async fn provider(
                 json!({"value":[{"path":"PrimarySync/Trips","name":"Trips"}],"session":null})
             }
             "files" => {
-                json!({"value":{"assets":[{"path":"IMG_1234.jpg","size":bytes.len(),"modified":"2026-10-31T00:00:00Z"}],"more":false},"session":null})
+                json!({"value":{"assets":[{"path":"IMG_1234.heic","size":bytes.len(),"modified":"2026-10-31T00:00:00Z"}],"more":false},"session":null})
             }
             "prepare" => {
                 downloads.fetch_add(1, Ordering::SeqCst);
@@ -62,7 +62,25 @@ async fn provider(
                 let path = root.join("stage").join(request["stage"].as_str().unwrap());
                 tokio::fs::create_dir_all(&path).await.unwrap();
                 tokio::fs::write(path.join("source"), bytes).await.unwrap();
-                json!({"value":{"file":"source","source_digest":digest,"payload_digest":digest,"extension":"jpg","size":bytes.len(),"width":32,"height":24,"duration":0,"poster":false},"session":null})
+                // Simulate the worker that imported HEIC originals before it could decode them.
+                json!({"value":{"file":"source","source_digest":digest,"payload_digest":digest,"extension":"heic","size":bytes.len(),"width":0,"height":0,"duration":0,"poster":false},"session":null})
+            }
+            "poster_stage" => {
+                assert_eq!(request["size"], bytes.len());
+                let path = root.join("stage").join(request["stage"].as_str().unwrap());
+                tokio::fs::create_dir_all(&path).await.unwrap();
+                json!({})
+            }
+            "heif_poster" => {
+                let path = root.join("stage").join(request["stage"].as_str().unwrap());
+                assert_eq!(tokio::fs::read(path.join("source")).await.unwrap(), bytes);
+                tokio::fs::write(
+                    path.join("poster.jpg"),
+                    include_bytes!("../fixtures/image.jpg"),
+                )
+                .await
+                .unwrap();
+                json!({"width":800,"height":600,"poster":true})
             }
             "remove" => {
                 let path = root.join("stage").join(request["stage"].as_str().unwrap());
@@ -153,12 +171,15 @@ async fn icloud_import_uses_existing_album_and_durable_deduplication() {
 
     let first = completed(&admin, top).await;
     assert_eq!(first["imported"], 1, "{first}");
-    let (name, key, album_id): (String, String, String) =
-        sqlx::query_as("SELECT name,source_key,album_id FROM videos WHERE state='ready'")
+    let (video, name, key, album_id, poster): (String, String, String, String, i64) =
+        sqlx::query_as("SELECT id,name,source_key,album_id,poster FROM videos WHERE state='ready'")
             .fetch_one(&state.db)
             .await
             .unwrap();
     assert_eq!(album_id, id);
+    assert_eq!(poster, 1);
+    let repaired = mori::features::videos::get(&state, &video).await.unwrap();
+    assert_eq!((repaired.width, repaired.height), (800, 600));
     assert!(valid_token(&name));
     assert!(key.starts_with(&format!("private/imports/icloud/{id}/")));
     assert!(!key.contains("IMG_1234"));

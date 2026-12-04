@@ -48,6 +48,16 @@ impl Fixture {
     }
 }
 impl Fixture {
+    /// Return the number of HEAD and GET requests for one fixture object.
+    pub fn reads(&self, path: &str) -> (usize, usize) {
+        self.store
+            .lock()
+            .unwrap()
+            .reads
+            .get(path)
+            .copied()
+            .unwrap_or_default()
+    }
     /// Pause one object PUT before it reaches the in-memory store.
     pub fn pause_put(&self) -> PausedPut {
         let pause = PausedPut {
@@ -90,6 +100,8 @@ impl Drop for Fixture {
 /// Fully isolated state for this fixture only.
 #[derive(Default)]
 struct Store {
+    /// HEAD and GET request counts by object path.
+    reads: HashMap<String, (usize, usize)>,
     /// Optional next-object-write barrier, removed before awaiting it.
     pause: Option<PausedPut>,
     /// Stored source and published copies, indexed by request path.
@@ -156,11 +168,18 @@ async fn handle(State(store): State<Arc<Mutex<Store>>>, request: Request) -> Res
     if path.starts_with("/2020-05-31/distribution/") {
         return invalidation(&mut state, method, path);
     }
-    if query.contains_key("uploads") || query.contains_key("uploadId") {
+    let reply = if query.contains_key("uploads") || query.contains_key("uploadId") {
         multipart::handle(&mut state, method, path, &query, &parts.headers, bytes)
     } else {
+        match method {
+            "HEAD" => state.reads.entry(path.to_owned()).or_default().0 += 1,
+            "GET" => state.reads.entry(path.to_owned()).or_default().1 += 1,
+            _ => {}
+        }
         objects::handle(&mut state, method, path, &parts.headers, bytes)
-    }
+    };
+    drop(state);
+    reply
 }
 
 /// Decode the AWS SDK's streaming HTTP chunk framing, ignoring trailer metadata.

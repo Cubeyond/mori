@@ -28,6 +28,7 @@
     type Album,
   } from '#lib/api/client';
   import MediaSelection from './MediaSelection.svelte';
+  import PageEnd from './PageEnd.svelte';
   import { openUploader } from '#lib/features/upload';
   import MediaDialog from '#lib/components/library/MediaDialog.svelte';
 
@@ -55,16 +56,21 @@
   /** Session discovery, pagination, and scoped floating feedback. */
   let loaded = $state(false),
     more = $state(false),
+    appendFailed = $state(false),
     error = $state(''),
     notice = $state('');
   /** A single top-layer operation can be active while the gallery remains mounted. */
   let editing = $state<MediaItem | null>(null);
   /** Avoid overlapping polling and user-triggered refresh responses. */
-  let refreshing = false;
+  let refreshing = $state(false);
 
   /** Refresh the visible metadata window, retaining already loaded pagination depth. */
   async function refresh(append = false, reset = false): Promise<void> {
-    if (refreshing && !reset) return;
+    if (
+      (refreshing && !reset) ||
+      (append && (!more || query.trim() !== searched))
+    )
+      return;
     request?.abort();
     const controller = new AbortController(),
       signal = controller.signal;
@@ -73,21 +79,26 @@
     searched = q;
     refreshing = true;
     error = '';
+    if (append || reset) appendFailed = false;
     try {
-      const target = append || reset ? 30 : Math.max(30, videos.length);
-      const list = await search.read(
-        q,
-        append ? videos.length : 0,
-        target,
-        signal,
-        !append && !reset,
-      );
+      const list = append
+        ? await search.append(q, videos, total, signal)
+        : await search.read(
+            q,
+            0,
+            reset ? 30 : Math.max(30, videos.length),
+            signal,
+            !reset,
+          );
       if (signal.aborted) return;
       total = list.total;
-      videos = append ? [...videos, ...list.videos] : list.videos;
+      videos = list.videos;
       more = list.has_more;
     } catch (failure) {
-      if (!signal.aborted) error = message(failure);
+      if (!signal.aborted) {
+        if (append) appendFailed = true;
+        error = message(failure);
+      }
     } finally {
       if (!signal.aborted) refreshing = false;
     }
@@ -254,14 +265,12 @@
       onmanage={edit}
       oncomplete={changed}
     />
-    {#if more}<div class="more">
-        <Button
-          variant="ghost"
-          type="submit"
-          class="text-action"
-          onclick={() => refresh(true)}>Load more</Button
-        >
-      </div>{/if}
+    {#if more}<PageEnd
+        busy={refreshing}
+        failed={appendFailed}
+        offset={videos.length}
+        onnext={() => void refresh(true)}
+      />{/if}
   {:else if query.trim()}<div class="empty-state">
       <h2>No matching media</h2>
       <p>Try another name.</p>
@@ -324,11 +333,6 @@
   .empty h2 {
     color: var(--foreground);
     font-size: 24px;
-  }
-  .more {
-    display: flex;
-    justify-content: center;
-    padding: 20px;
   }
   .feedback {
     position: fixed;

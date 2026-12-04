@@ -18,6 +18,7 @@
   } from '#lib/api/client';
   import { CollectionSearch } from '#lib/features/collection-search';
   import CollectionToolbar from '#lib/components/library/CollectionToolbar.svelte';
+  import PageEnd from '#lib/components/library/PageEnd.svelte';
   import Gallery from '#lib/components/Gallery.svelte';
   /** Public collection data is visibility-filtered by Rust before the first render. */
   const initial = untrack(
@@ -43,6 +44,7 @@
   /** Pagination and request state never expose a private album's identity. */
   let more = $state(initial?.has_more ?? false),
     busy = $state(initial === null),
+    appendFailed = $state(false),
     failed = $state(false);
   /** Search and counts are scoped by the same server authorization as media. */
   let query = $state(''),
@@ -61,26 +63,32 @@
     request = new AbortController();
     const signal = AbortSignal.any([routeSignal, request.signal]),
       q = query.trim();
+    if (append || q !== searched) appendFailed = false;
     searched = q;
     busy = true;
     try {
-      const data = await search.read(
-        q,
-        append ? videos.length : 0,
-        30,
-        signal,
-        authoritative,
-      );
+      const data = append
+        ? await search.append(q, videos, total, signal)
+        : await search.read(
+            q,
+            0,
+            authoritative ? Math.max(30, videos.length) : 30,
+            signal,
+            authoritative,
+          );
       if (signal.aborted) return;
       if (data.album !== undefined) album = data.album;
-      videos = append ? [...videos, ...data.videos] : data.videos;
+      videos = data.videos;
       total = data.total;
       more = data.has_more;
     } catch {
       if (!signal.aborted) {
-        failed = true;
-        album = null;
-        videos = [];
+        if (append) appendFailed = true;
+        else {
+          failed = true;
+          album = null;
+          videos = [];
+        }
       }
     } finally {
       if (!signal.aborted) busy = false;
@@ -88,7 +96,8 @@
   }
   /** Continue only the active collection's bounded result set. */
   function next(): void {
-    if (!busy && controller !== undefined) void load(controller.signal, true);
+    if (!busy && more && query.trim() === searched && controller !== undefined)
+      void load(controller.signal, true);
   }
   $effect(() => {
     const slug = page.params.slug;
@@ -113,6 +122,7 @@
       videos = [];
       album = null;
       failed = false;
+      appendFailed = false;
       more = false;
       if (slug !== undefined) void load(lifecycle.signal);
     });
@@ -180,13 +190,12 @@
             : 'Shared images and videos will appear here.'}
         </p>
       </div>{/if}
-    {#if busy}<p class="muted py-6 text-center text-sm" role="status">
-        Loading media…
-      </p>{:else if more}<div class="py-6 text-center">
-        <Button variant="outline" type="submit" class="button" onclick={next}
-          >Load more</Button
-        >
-      </div>{/if}
+    {#if more}<PageEnd
+        {busy}
+        failed={appendFailed}
+        offset={videos.length}
+        onnext={next}
+      />{/if}
   {:else}<p class="empty-state muted" role="status">Opening album…</p>{/if}
 </main>
 

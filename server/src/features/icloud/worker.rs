@@ -32,6 +32,8 @@ pub(super) enum WorkerError {
     WebAccess,
     /// iCloud requires approval for access to Photos on the web.
     Approval,
+    /// The provider could not enumerate the advertised album.
+    Incomplete,
     /// CPU, memory or disk pressure prevents the next task.
     Resources,
     /// The asset is larger than the configured upload limit.
@@ -65,6 +67,10 @@ impl From<WorkerError> for Error {
             WorkerError::Approval => Self(
                 StatusCode::CONFLICT,
                 "Approve iCloud web access on a trusted device, then try again",
+            ),
+            WorkerError::Incomplete => Self(
+                StatusCode::BAD_GATEWAY,
+                "Apple returned an incomplete album listing. Try again",
             ),
             WorkerError::Resources => Self(
                 StatusCode::SERVICE_UNAVAILABLE,
@@ -131,6 +137,7 @@ pub(super) async fn call<T: DeserializeOwned>(
         Some("auth") => WorkerError::Auth,
         Some("web_access") => WorkerError::WebAccess,
         Some("approval") => WorkerError::Approval,
+        Some("incomplete") => WorkerError::Incomplete,
         Some("resources") => WorkerError::Resources,
         Some("too_large") => WorkerError::TooLarge,
         Some("schedule") => WorkerError::Schedule,

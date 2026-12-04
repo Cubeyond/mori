@@ -184,6 +184,7 @@ async fn posters_do_not_consume_video_preview_capacity() {
         .await
         .unwrap();
     let path = format!("/v1/admin/videos/{}/poster", video.id);
+    let (heads, gets) = media.poster_reads(&video);
     let replies = futures_util::future::join_all((0..4).map(|_| media.content(&path, None))).await;
     for reply in replies {
         assert_eq!(reply.status(), StatusCode::OK);
@@ -192,6 +193,7 @@ async fn posters_do_not_consume_video_preview_capacity() {
             [255, 216, 255, 217]
         );
     }
+    assert_eq!(media.poster_reads(&video), (heads, gets + 4));
     assert_eq!(
         media
             .content(&format!("/v1/admin/videos/{}/content", video.id), None)

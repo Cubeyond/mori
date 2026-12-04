@@ -21,6 +21,7 @@
   import { CollectionSearch } from '#lib/features/collection-search';
   import CollectionToolbar from '#lib/components/library/CollectionToolbar.svelte';
   import MediaSelection from '#lib/components/library/MediaSelection.svelte';
+  import PageEnd from '#lib/components/library/PageEnd.svelte';
   import AlbumEditor from '#lib/components/library/AlbumEditor.svelte';
   import MediaDialog from '#lib/components/library/MediaDialog.svelte';
   import { takeInitialPage } from '#lib/api/bootstrap';
@@ -58,6 +59,7 @@
   /** Bounded pagination, loading, and feedback remain independent of floating editors. */
   let more = $state(initial?.has_more ?? false),
     busy = $state(false),
+    appendFailed = $state(false),
     error = $state(''),
     notice = $state('');
   /** At most one metadata editor is active. */
@@ -75,7 +77,8 @@
       id === undefined ||
       routeSignal === undefined ||
       routeSignal.aborted ||
-      (busy && !reset)
+      (busy && !reset) ||
+      (append && (!more || query.trim() !== searched))
     )
       return;
     request?.abort();
@@ -87,23 +90,28 @@
     const active = () => !signal.aborted;
     busy = true;
     error = '';
+    if (append || reset) appendFailed = false;
     try {
-      const target = append || reset ? 30 : Math.max(30, videos.length);
-      const result = await search.read(
-        q,
-        append ? videos.length : 0,
-        target,
-        signal,
-        !append && !reset,
-      );
+      const result = append
+        ? await search.append(q, videos, total, signal)
+        : await search.read(
+            q,
+            0,
+            reset ? 30 : Math.max(30, videos.length),
+            signal,
+            !reset,
+          );
       if (!active()) return;
       if (result.album !== undefined) album = result.album;
       total = result.total;
-      videos = append ? [...videos, ...result.videos] : result.videos;
+      videos = result.videos;
       more = result.has_more;
       loaded = true;
     } catch (failure) {
-      if (active()) error = message(failure);
+      if (active()) {
+        if (append) appendFailed = true;
+        error = message(failure);
+      }
     } finally {
       if (active()) busy = false;
     }
@@ -263,15 +271,12 @@
         <h2>This album is empty</h2>
         <p>Upload an image or video to get started.</p>
       </div>{/if}
-    {#if more}<div class="py-6 text-center">
-        <Button
-          variant="outline"
-          type="submit"
-          class="button"
-          disabled={busy}
-          onclick={() => refresh(true)}>Load more</Button
-        >
-      </div>{/if}
+    {#if more}<PageEnd
+        {busy}
+        failed={appendFailed}
+        offset={videos.length}
+        onnext={() => void refresh(true)}
+      />{/if}
   </AccessGate>
 </main>
 {#if editingAlbum && album !== null}<AlbumEditor
