@@ -36,6 +36,7 @@ WEEKDAYS = ("monday", "tuesday", "wednesday", "thursday", "friday", "saturday", 
 MEDIA_FORMATS = "asf,avi,apng,bmp_pipe,flv,gif,ico,jpeg_pipe,jpegxl_pipe,matroska,webm,mov,mp4,m4a,3gp,3g2,mj2,mpeg,mpegts,ogg,png_pipe,psd_pipe,tiff_pipe,webp_pipe"
 REAUTH_TIMEOUT = 600
 VIDEO_TIMEOUT = 900
+MAX_PLAYBACK_TIMEOUT = 3600
 RETAIN_SECONDS = 86400
 
 
@@ -673,20 +674,24 @@ def video_preview(work, short):
             and ffmpeg(source, target, [*common, "-c", "copy", *output], 20)
             and complete_movie(target, length, limit)):
         return True
-    scale = ("scale=w='min(1280,iw)':h='min(1280,ih)':"
-             "force_original_aspect_ratio=decrease:force_divisible_by=2,setsar=1")
+    long_video = not short and length > 120
+    edge = 960 if long_video else 1280
+    filters = ["fps='min(source_fps,24)'" if long_video else "fps='min(source_fps,30)'",
+               f"scale=w='min({edge},iw)':h='min({edge},ih)':"
+               "force_original_aspect_ratio=decrease:force_divisible_by=2", "setsar=1"]
     if hdr:
-        scale += (",zscale=transfer=linear:npl=100,format=gbrpf32le,"
-                  "tonemap=tonemap=hable:desat=0,"
-                  "zscale=primaries=bt709:transfer=bt709:matrix=bt709:range=tv,format=yuv420p")
+        filters.extend(["zscale=transfer=linear:npl=100", "format=gbrpf32le",
+                        "tonemap=tonemap=hable:desat=0",
+                        "zscale=primaries=bt709:transfer=bt709:matrix=bt709:range=tv", "format=yuv420p"])
     encode = [
-        "-vf", scale,
-        "-fpsmax", "30", "-c:v", "libx264", "-preset", "veryfast", "-crf", "23",
+        "-vf", ",".join(filters),
+        "-c:v", "libx264", "-preset", "ultrafast" if long_video else "veryfast", "-crf", "23",
         "-pix_fmt", "yuv420p", "-maxrate", "2500k", "-bufsize", "5M", "-c:a", "aac", "-ac", "2",
     ]
     if hdr:
         encode.extend(["-color_primaries", "bt709", "-color_trc", "bt709", "-colorspace", "bt709"])
-    if (ffmpeg(source, target, [*common, *encode, *output], 40 if short else VIDEO_TIMEOUT)
+    timeout = 40 if short else min(MAX_PLAYBACK_TIMEOUT, max(VIDEO_TIMEOUT, math.ceil(length * 4) + 90))
+    if (ffmpeg(source, target, [*common, *encode, *output], timeout)
             and complete_movie(target, length, limit)):
         return True
     target.unlink(missing_ok=True)

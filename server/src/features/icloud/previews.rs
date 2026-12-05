@@ -11,6 +11,7 @@ use crate::{
 };
 use aws_sdk_s3::primitives::ByteStream;
 use serde_json::{Value, json};
+use sqlx::FromRow;
 use std::path::Path;
 
 /// Independent previews for photos and videos.
@@ -36,18 +37,39 @@ impl Preview {
     }
 }
 
-/// Build missing previews newest first, with one source in the worker at a time.
+/// Cursor for short previews followed by long playback jobs.
+#[derive(FromRow)]
+struct Pending {
+    /// Higher for photographs and short videos.
+    priority: i64,
+    /// Creation time used to show progress first on recent media.
+    created_at: i64,
+    /// Unique tie-breaker and source object ID.
+    id: String,
+    /// Distinguishes playback and still previews.
+    kind: MediaKind,
+}
+
+/// Build missing previews one at a time, serving recent photos and short clips first.
 pub(super) async fn backfill(s: &AppState, account: &str, album: &str) -> Result<(), WorkerError> {
-    let mut before = (i64::MAX, String::new());
+    let mut before = Pending {
+        priority: 2,
+        created_at: i64::MAX,
+        id: String::new(),
+        kind: MediaKind::Image,
+    };
     let mut failed = false;
     loop {
-        let batch: Vec<(i64, String, MediaKind)> = sqlx::query_as(
-            "SELECT DISTINCT v.created_at,v.id,v.kind FROM icloud_imports i JOIN videos v ON i.video_id=v.id
-             WHERE i.account=? AND i.album_id=? AND v.state IN ('ready','published')
-             AND ((v.kind='image' AND v.photo_preview=0 AND v.extension IN ('heic','heif'))
-                  OR (v.kind='video' AND v.playback_status=0 AND (v.icloud_role=1 OR v.extension IN ('mov','m4v'))))
-             AND (v.created_at,v.id)<(?,?) ORDER BY v.created_at DESC,v.id DESC LIMIT 64",
-        ).bind(account).bind(album).bind(before.0).bind(&before.1)
+        let batch: Vec<Pending> = sqlx::query_as(
+            "WITH pending AS (
+               SELECT DISTINCT CASE WHEN v.kind='video' AND v.duration>120 THEN 0 ELSE 1 END AS priority,
+                 v.created_at,v.id,v.kind FROM icloud_imports i JOIN videos v ON i.video_id=v.id
+               WHERE i.account=? AND i.album_id=? AND v.state IN ('ready','published')
+               AND ((v.kind='image' AND v.photo_preview=0 AND v.extension IN ('heic','heif'))
+                    OR (v.kind='video' AND v.playback_status=0 AND (v.icloud_role=1 OR v.extension IN ('mov','m4v'))))
+             ) SELECT * FROM pending WHERE (priority,created_at,id)<(?,?,?)
+               ORDER BY priority DESC,created_at DESC,id DESC LIMIT 64",
+        ).bind(account).bind(album).bind(before.priority).bind(before.created_at).bind(&before.id)
             .fetch_all(&s.db).await.map_err(|_| WorkerError::Unavailable)?;
         if batch.is_empty() {
             return if failed {
@@ -56,17 +78,17 @@ pub(super) async fn backfill(s: &AppState, account: &str, album: &str) -> Result
                 Ok(())
             };
         }
-        for (created_at, id, media_kind) in batch {
-            let preview = match media_kind {
+        for item in batch {
+            let preview = match item.kind {
                 MediaKind::Video => Preview::Playback,
                 MediaKind::Image => Preview::Photo,
             };
-            match render_one(s, &id, preview).await {
+            match render_one(s, &item.id, preview).await {
                 Ok(()) => (),
                 Err(error @ WorkerError::Resources) => return Err(error),
                 Err(_) => failed = true,
             }
-            before = (created_at, id);
+            before = item;
         }
     }
 }
@@ -107,7 +129,7 @@ async fn render(
     stage_original(s, video, work).await?;
     let (operation, timeout) = match preview {
         Preview::Playback if video.icloud_role == ICloudRole::Live as i64 => ("live_preview", 80),
-        Preview::Playback => ("playback_preview", 1_000),
+        Preview::Playback => ("playback_preview", 3_700),
         Preview::Photo => ("photo_preview", 60),
     };
     let ready: bool = call(s, json!({"op":operation,"stage":stage}), timeout).await?;
