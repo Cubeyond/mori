@@ -5,13 +5,13 @@
 
 use crate::{
     app::AppState,
+    features::videos::Video,
     http::error::{Error, Result},
 };
 use axum::http::StatusCode;
 use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::Value;
 use std::{path::Path, time::Duration};
-#[cfg(unix)]
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 /// Maximum worker message size, including lists from large selected albums.
@@ -110,6 +110,39 @@ pub(super) fn directory(s: &AppState) -> Result<&Path> {
         StatusCode::SERVICE_UNAVAILABLE,
         "Enable the iCloud worker to connect an Apple Account",
     ))
+}
+
+/// Spool a stored original without exceeding its verified length.
+pub(super) async fn stage_original(
+    s: &AppState,
+    video: &Video,
+    work: &Path,
+) -> std::result::Result<(), WorkerError> {
+    let storage = s.storage.get().map_err(|_| WorkerError::Unavailable)?;
+    let size = u64::try_from(video.size).map_err(|_| WorkerError::Unavailable)?;
+    tokio::time::timeout(Duration::from_secs(90), async {
+        let object = storage
+            .s3
+            .get_object()
+            .bucket(&storage.bucket)
+            .key(video.content_key(false))
+            .send()
+            .await
+            .map_err(|_| WorkerError::Unavailable)?;
+        let mut source = object.body.into_async_read().take(size + 1);
+        let mut file = tokio::fs::File::create(work.join("source"))
+            .await
+            .map_err(|_| WorkerError::Unavailable)?;
+        let bytes = tokio::io::copy(&mut source, &mut file)
+            .await
+            .map_err(|_| WorkerError::Unavailable)?;
+        if bytes != size {
+            return Err(WorkerError::Unavailable);
+        }
+        file.flush().await.map_err(|_| WorkerError::Unavailable)
+    })
+    .await
+    .map_err(|_| WorkerError::Unavailable)?
 }
 
 /// Send exactly one request on the local socket, with separate deadlines for slow media.

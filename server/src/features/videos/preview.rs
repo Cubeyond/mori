@@ -5,9 +5,10 @@
 
 use super::{MediaKind, Video, get};
 use crate::{
-    app::AppState,
+    app::{AppState, valid_token},
     features::auth::Admin,
-    http::error::{Error, Result, bad},
+    http::error::{Error, Result, bad, missing},
+    infra::storage::Storage,
 };
 use axum::{
     body::Body,
@@ -87,6 +88,68 @@ pub async fn poster(
 ) -> Result<Response> {
     stream(s, h, method, id, true).await
 }
+
+/// Serve an authenticated browser-compatible Live Photo movie.
+///
+/// # Errors
+/// Returns authentication, inaccessible-media, range or storage failures.
+#[utoipa::path(get, path = "/v1/admin/videos/{id}/live", params(("id" = String, Path)),
+    responses((status = 200, description = "Live Photo movie")), security(("session" = [])))]
+pub async fn live(
+    State(s): State<AppState>,
+    _admin: Admin,
+    h: HeaderMap,
+    method: Method,
+    Path(id): Path<String>,
+) -> Result<Response> {
+    let v = get(&s, &id).await?;
+    if !matches!(
+        v.state.as_str(),
+        "ready" | "publishing" | "published" | "revoking"
+    ) {
+        return Err(missing());
+    }
+    live_resource(&s, &h, method, &v).await
+}
+
+/// Serve a Live Photo movie only while its corresponding MOV is publicly published.
+///
+/// # Errors
+/// Returns 404 for unpublished movies or invalid tokens, or range and storage failures.
+#[utoipa::path(get, path = "/v1/public/live/{token}", params(("token" = String, Path)),
+    responses((status = 200, description = "Published Live Photo movie")))]
+pub async fn public_live(
+    State(s): State<AppState>,
+    h: HeaderMap,
+    method: Method,
+    Path(token): Path<String>,
+) -> Result<Response> {
+    if !valid_token(&token) {
+        return Err(missing());
+    }
+    let v: Video = sqlx::query_as("SELECT * FROM videos WHERE token=? AND visibility='public' AND state='published' AND live_preview=1")
+        .bind(token).fetch_optional(&s.db).await?.ok_or_else(missing)?;
+    live_resource(&s, &h, method, &v).await
+}
+
+/// Authorize access to the H.264 derivative before reusing normal media range handling.
+async fn live_resource(s: &AppState, h: &HeaderMap, method: Method, v: &Video) -> Result<Response> {
+    if v.live_preview != 1 {
+        return Err(missing());
+    }
+    stream_object(s, h, method, v, Resource::Live).await
+}
+
+/// Deliveries with distinct storage keys and response types.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Resource {
+    /// The uploaded file.
+    Original,
+    /// A JPEG thumbnail.
+    Poster,
+    /// An H.264 MP4 motion preview.
+    Live,
+}
 /// Acquire an independent poster budget without rejecting a gallery's parallel cover requests.
 ///
 /// # Errors
@@ -151,8 +214,29 @@ pub(super) async fn resource(
     v: &Video,
     poster: bool,
 ) -> Result<Response> {
+    let kind = if poster {
+        Resource::Poster
+    } else {
+        Resource::Original
+    };
+    stream_object(s, h, method, v, kind).await
+}
+
+/// Stream a selected storage object with an independent budget for thumbnails.
+async fn stream_object(
+    s: &AppState,
+    h: &HeaderMap,
+    method: Method,
+    v: &Video,
+    kind: Resource,
+) -> Result<Response> {
     let storage = s.storage.get()?;
-    let key = v.content_key(poster);
+    let poster = kind == Resource::Poster;
+    let key = if kind == Resource::Live {
+        Storage::live_preview(&v.token)
+    } else {
+        v.content_key(poster)
+    };
     if poster && method == Method::GET && !h.contains_key(header::RANGE) {
         let permit = stream_permit(s, true).await?;
         let object = storage
@@ -163,7 +247,7 @@ pub(super) async fn resource(
             .send()
             .await
             .map_err(anyhow::Error::from)?;
-        let mut builder = response_headers(v, true);
+        let mut builder = response_headers(v, kind);
         if let Some(length) = object.content_length() {
             builder = builder.header(header::CONTENT_LENGTH, length);
         }
@@ -182,7 +266,7 @@ pub(super) async fn resource(
         .map_err(anyhow::Error::from)?;
     let size = u64::try_from(head.content_length.unwrap_or(0))
         .map_err(|_| bad("Invalid stored object length"))?;
-    let mut builder = response_headers(v, poster);
+    let mut builder = response_headers(v, kind);
     if let Some(etag) = &head.e_tag {
         builder = builder.header(header::ETAG, etag);
     }
@@ -240,14 +324,14 @@ fn stream_body(
 }
 
 /// Preserve media types and isolate active image documents from the application origin.
-fn response_headers(v: &Video, poster: bool) -> axum::http::response::Builder {
+fn response_headers(v: &Video, kind: Resource) -> axum::http::response::Builder {
     let mut builder = Response::builder()
         .header(
             header::CONTENT_TYPE,
-            if poster {
-                "image/jpeg"
-            } else {
-                super::content_type(&v.extension)
+            match kind {
+                Resource::Poster => "image/jpeg",
+                Resource::Original => super::content_type(&v.extension),
+                Resource::Live => "video/mp4",
             },
         )
         .header(header::ACCEPT_RANGES, "bytes")
@@ -260,13 +344,13 @@ fn response_headers(v: &Video, poster: bool) -> axum::http::response::Builder {
             },
         )
         .header("x-content-type-options", "nosniff");
-    if !poster && v.kind == MediaKind::Image {
+    if kind == Resource::Original && v.kind == MediaKind::Image {
         builder = builder.header(
             header::CONTENT_SECURITY_POLICY,
             "sandbox; default-src 'none'; img-src data:; style-src 'unsafe-inline'",
         );
     }
-    if !poster
+    if kind == Resource::Original
         && (v.extension == "svg" || super::content_type(&v.extension) == "application/octet-stream")
     {
         builder = builder.header(

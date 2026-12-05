@@ -741,6 +741,41 @@ paths:
           description: Unsatisfiable range
       security:
       - session: []
+  /v1/admin/videos/{id}/live:
+    get:
+      summary: Serve an authenticated browser-compatible Live Photo movie.
+      description: |-
+        # Errors
+        Returns authentication, inaccessible-media, range or storage failures.
+      operationId: get_v1_admin_videos_id_live
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+      responses:
+        '200':
+          description: Live Photo movie
+      security:
+      - session: []
+    head:
+      summary: Serve an authenticated browser-compatible Live Photo movie.
+      description: |-
+        # Errors
+        Returns authentication, inaccessible-media, range or storage failures.
+      operationId: head_v1_admin_videos_id_live
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+      responses:
+        '200':
+          description: Live Photo movie
+      security:
+      - session: []
   /v1/admin/videos/{id}/poster:
     get:
       summary: Serve or store a bounded authenticated JPEG poster.
@@ -930,6 +965,37 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Session'
+  /v1/public/live/{token}:
+    get:
+      summary: Serve a Live Photo movie only while its corresponding MOV is publicly published.
+      description: |-
+        # Errors
+        Returns 404 for unpublished movies or invalid tokens, or range and storage failures.
+      operationId: get_v1_public_live_token
+      parameters:
+      - name: token
+        in: path
+        required: true
+        schema:
+          type: string
+      responses:
+        '200':
+          description: Published Live Photo movie
+    head:
+      summary: Serve a Live Photo movie only while its corresponding MOV is publicly published.
+      description: |-
+        # Errors
+        Returns 404 for unpublished movies or invalid tokens, or range and storage failures.
+      operationId: head_v1_public_live_token
+      parameters:
+      - name: token
+        in: path
+        required: true
+        schema:
+          type: string
+      responses:
+        '200':
+          description: Published Live Photo movie
   /v1/source:
     get:
       summary: Offer the corresponding source without requiring an administrator account.
@@ -1447,6 +1513,14 @@ components:
       - six_hours
       - daily
       - weekly
+    ICloudRole:
+      type: string
+      description: Roles ordered by the preferred gallery representation of an Apple Photos item.
+      enum:
+      - live
+      - raw
+      - original
+      - edited
     Job:
       type: object
       description: Persisted storage operation with revision guards, retry state, and CDN progress.
@@ -1518,6 +1592,19 @@ components:
       enum:
       - image
       - video
+    MediaVariant:
+      type: object
+      description: An independently stored resource available inside the parent media viewer.
+      required:
+      - role
+      - media
+      properties:
+        media:
+          $ref: '#/components/schemas/Video'
+          description: Authorization-filtered metadata and links for the resource.
+        role:
+          $ref: '#/components/schemas/ICloudRole'
+          description: How the source uses this file.
     Optimization:
       type: string
       description: Shared upload optimization preset.
@@ -1993,6 +2080,11 @@ components:
         name:
           type: string
           description: Display name; uploads receive a fresh server-generated hash.
+        playback_url:
+          type:
+          - string
+          - 'null'
+          description: Browser-compatible motion preview, when available.
         poster:
           type: integer
           format: int64
@@ -2016,6 +2108,11 @@ components:
         token:
           type: string
           description: Unpredictable public video identifier independent of display names.
+        variants:
+          type: array
+          items:
+            $ref: '#/components/schemas/MediaVariant'
+          description: Other files of this iCloud item that the caller can view.
         visibility:
           type: string
           description: Requested public or private access policy.

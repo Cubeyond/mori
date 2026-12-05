@@ -33,10 +33,10 @@ use axum::{
 };
 pub use delivery::{public_file, public_preview, shared_resource};
 pub use format::{MediaKind, content_type};
-pub use model::{Accepted, EditVideo, Video, VideoPage};
+pub use model::{Accepted, EditVideo, ICloudRole, MediaVariant, Video, VideoPage};
 pub use preview::*;
 pub use repository::get;
-pub(crate) use repository::{Collection, collection};
+pub(crate) use repository::{Collection, collection, representative};
 
 /// Resolve the collection URL namespace without using its editable display label.
 ///

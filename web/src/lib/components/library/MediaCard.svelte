@@ -38,6 +38,9 @@
   );
   /** Operational state is independent of deletion's forced-private access policy. */
   const status = $derived(mediaStatus(video));
+  const livePhoto = $derived(
+    video.variants?.some((variant) => variant.role === 'live') === true,
+  );
   /** Fade only visual pixels, leaving actions, focus, and lifecycle labels fully visible. */
   const thumbnailOpacity = $derived(
     $preferences.translucentThumbnails ? $preferences.thumbnailOpacity : 1,
@@ -77,7 +80,7 @@
       : selection
         ? 'Deselect '
         : 'Select ') +
-      video.kind +
+      (livePhoto ? 'Live Photo' : video.kind) +
       ' ' +
       video.name}
     aria-pressed={selection}
@@ -134,7 +137,7 @@
     <div class="details controls">
       <span>{status.visibility}</span>{#if video.kind === 'video'}<span
           >{duration}</span
-        >{/if}
+        >{:else if livePhoto}<span>Live Photo</span>{/if}
     </div>
   {/if}
   {#if selection !== undefined && status.ready}<span

@@ -40,6 +40,11 @@
     const next = playable[selectedIndex + direction];
     if (next !== undefined) selected = next;
   }
+  /** Close the viewer before opening the existing editor for a version. */
+  function manageVersion(video: MediaItem): void {
+    selected = null;
+    onmanage?.(video);
+  }
   /** Desktop uses the reference's four columns and consistent 14px gutters. */
   const layout = $derived(
     arrangeGallery(
@@ -105,6 +110,7 @@
         }
       : undefined}
     onclose={() => (selected = null)}
+    onmanage={onmanage === undefined ? undefined : manageVersion}
   />{/if}
 
 <style>

@@ -25,11 +25,13 @@
     onmanage,
     transform = '',
     onfullscreen,
+    startPlaying = false,
   }: {
     video: MediaItem;
     onmanage?: ((video: MediaItem) => void) | undefined;
     transform?: string;
     onfullscreen?: (() => Promise<void>) | undefined;
+    startPlaying?: boolean;
   } = $props();
   /** Bound native video element; sources are attached only after explicit playback intent. */
   let media: HTMLVideoElement;
@@ -68,6 +70,7 @@
         resolve();
       }),
     );
+    if (!media.isConnected) return;
     try {
       if (media.paused) {
         window.dispatchEvent(
@@ -76,13 +79,18 @@
         await media.play();
       } else media.pause();
     } catch (error) {
-      if (error instanceof DOMException && error.name === 'AbortError') return;
+      if (
+        error instanceof DOMException &&
+        (error.name === 'AbortError' || error.name === 'NotAllowedError')
+      )
+        return;
       failure =
         'This video could not be played. Check your connection and browser codec support.';
     }
   }
   onMount(() => {
     window.addEventListener('mori:play', coordinate);
+    if (startPlaying) void toggle();
     return () => {
       window.removeEventListener('mori:play', coordinate);
       media.pause();
@@ -152,7 +160,7 @@
   <video
     bind:this={media}
     style:transform
-    src={activated ? video.media_url : undefined}
+    src={activated ? (video.playback_url ?? video.media_url) : undefined}
     poster={['ready', 'published', 'publishing', 'revoking'].includes(
       video.state,
     )

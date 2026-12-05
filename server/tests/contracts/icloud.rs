@@ -4,7 +4,8 @@
 //! iCloud control and additive import through the real HTTP and S3 upload contracts.
 
 use crate::support::{Client, media::Media};
-use axum::http::StatusCode;
+use axum::{Router, http::StatusCode};
+use http_body_util::BodyExt;
 use mori::{app::valid_token, features::icloud, http};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -27,9 +28,9 @@ async fn provider(
     root: PathBuf,
     downloads: Arc<AtomicUsize>,
     web_access_missing: Arc<AtomicBool>,
+    versions: Option<Arc<AtomicBool>>,
 ) {
-    let bytes = include_bytes!("../fixtures/icloud-heic.heic");
-    let digest = hex::encode(Sha256::digest(bytes));
+    let bytes = source_bytes("IMG_1234.heic").0;
     loop {
         let (mut socket, _) = listener.accept().await.unwrap();
         let length = usize::try_from(socket.read_u32().await.unwrap()).unwrap();
@@ -53,20 +54,25 @@ async fn provider(
                 assert_eq!(request["connection"]["session"]["region"], "china");
                 json!({"value":[{"path":"PrimarySync/Trips","name":"Trips"}],"session":null})
             }
-            "files" => {
-                json!({"value":{"assets":[{"path":"IMG_1234.heic","size":bytes.len(),"modified":"2026-10-31T00:00:00Z"}],"more":false},"session":null})
-            }
+            "files" => inventory(versions.as_deref()),
             "prepare" => {
                 downloads.fetch_add(1, Ordering::SeqCst);
-                assert_eq!(request["optimization"], "quality");
+                if versions.is_none() {
+                    assert_eq!(request["optimization"], "quality");
+                }
+                let (bytes, extension) = source_bytes(request["file"].as_str().unwrap());
+                let digest = hex::encode(Sha256::digest(bytes));
                 let path = root.join("stage").join(request["stage"].as_str().unwrap());
                 tokio::fs::create_dir_all(&path).await.unwrap();
                 tokio::fs::write(path.join("source"), bytes).await.unwrap();
                 // Simulate the worker that imported HEIC originals before it could decode them.
-                json!({"value":{"file":"source","source_digest":digest,"payload_digest":digest,"extension":"heic","size":bytes.len(),"width":0,"height":0,"duration":0,"poster":false},"session":null})
+                json!({"value":{"file":"source","source_digest":digest,"payload_digest":digest,"extension":extension,"size":bytes.len(),"width":0,"height":0,"duration":0,"poster":false},"session":null})
+            }
+            "identify" => {
+                let (bytes, _) = source_bytes(request["file"].as_str().unwrap());
+                json!({"value":hex::encode(Sha256::digest(bytes)),"session":null})
             }
             "poster_stage" => {
-                assert_eq!(request["size"], bytes.len());
                 let path = root.join("stage").join(request["stage"].as_str().unwrap());
                 tokio::fs::create_dir_all(&path).await.unwrap();
                 json!({})
@@ -81,6 +87,15 @@ async fn provider(
                 .await
                 .unwrap();
                 json!({"width":800,"height":600,"poster":true})
+            }
+            "live_preview" => {
+                let path = root.join("stage").join(request["stage"].as_str().unwrap());
+                let motion = source_bytes("IMG_1234.MOV").0;
+                assert_eq!(tokio::fs::read(path.join("source")).await.unwrap(), motion);
+                tokio::fs::write(path.join("live.mp4"), motion)
+                    .await
+                    .unwrap();
+                json!(true)
             }
             "remove" => {
                 let path = root.join("stage").join(request["stage"].as_str().unwrap());
@@ -111,6 +126,38 @@ async fn provider(
     }
 }
 
+/// Stable source files shared by the connector fixture's list and download operations.
+fn source_bytes(path: &str) -> (&'static [u8], &'static str) {
+    match path {
+        "IMG_1234.heic" => (include_bytes!("../fixtures/icloud-heic.heic"), "heic"),
+        "IMG_1234-edited.jpg" => (include_bytes!("../fixtures/image.jpg"), "jpg"),
+        "IMG_1234.MOV" => (include_bytes!("../fixtures/short.mp4"), "mov"),
+        _ => panic!("unexpected fixture asset"),
+    }
+}
+
+/// Switch the same files from the legacy worker schema to version-aware metadata.
+fn inventory(versions: Option<&AtomicBool>) -> Value {
+    let mut assets = vec![];
+    for (path, resource) in [
+        ("IMG_1234.heic", "resOriginalRes"),
+        ("IMG_1234-edited.jpg", "resJPEGFullRes"),
+        ("IMG_1234.MOV", "resOriginalVidComplRes"),
+    ] {
+        let mut asset = json!({"path":path,"size":source_bytes(path).0.len(),"modified":"2026-10-31T00:00:00Z"});
+        if versions.is_some_and(|flag| flag.load(Ordering::SeqCst)) {
+            asset["apple_id"] = json!("apple-master");
+            asset["resource"] = json!(resource);
+            asset["has_versions"] = json!(true);
+        }
+        assets.push(asset);
+        if versions.is_none() {
+            break;
+        }
+    }
+    json!({"value":{"assets":assets,"more":false},"session":null})
+}
+
 /// Wait for the same persisted status seen by the settings page.
 async fn completed(admin: &Client<'_>, top: &str) -> Value {
     for _ in 0..120 {
@@ -138,6 +185,7 @@ async fn icloud_import_uses_existing_album_and_durable_deduplication() {
         folder.path().to_path_buf(),
         downloads.clone(),
         web_access_missing.clone(),
+        None,
     ));
     let worker = tokio::spawn(icloud::run(state.clone()));
     let router = http::router(state.clone());
@@ -212,6 +260,136 @@ async fn icloud_import_uses_existing_album_and_durable_deduplication() {
         .unwrap();
     assert_eq!(count, 1);
     provider.abort();
+}
+
+/// Link legacy files by their digests and keep public Live Photo access tied to publication.
+#[tokio::test]
+async fn icloud_backfill_groups_existing_files_and_serves_authorized_motion() {
+    let media = Media::new(false).await;
+    let folder = tempfile::tempdir().unwrap();
+    let mut state = media.state.clone();
+    Arc::make_mut(&mut state.config).icloud_dir = Some(folder.path().to_path_buf());
+    let listener = UnixListener::bind(folder.path().join("worker.sock")).unwrap();
+    let downloads = Arc::new(AtomicUsize::new(0));
+    let versions = Arc::new(AtomicBool::new(false));
+    let provider = tokio::spawn(provider(
+        listener,
+        folder.path().to_path_buf(),
+        downloads.clone(),
+        Arc::new(AtomicBool::new(false)),
+        Some(versions.clone()),
+    ));
+    let worker = tokio::spawn(icloud::run(state.clone()));
+    let router = http::router(state.clone());
+    let top = "/v1/admin/icloud";
+    let albums = "/v1/admin/icloud/albums";
+    let admin = bind_account(&state, &router, top, "/v1/admin/icloud/connect", albums).await;
+    let album = admin
+        .request(
+            "POST",
+            "/v1/admin/albums",
+            json!({"name":"Versions","slug":"versions","visibility":"public"}),
+        )
+        .await;
+    assert_eq!(album.status, StatusCode::CREATED);
+    let id = album.body["id"].as_str().unwrap();
+    let detail = format!("/v1/admin/albums/{id}");
+    assert_eq!(
+        admin
+            .request(
+                "PUT",
+                albums,
+                json!({"albums":[{"source":"PrimarySync/Trips","album_id":id}]})
+            )
+            .await
+            .status,
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(completed(&admin, top).await["imported"], 3);
+    assert_eq!(
+        admin.request("GET", &detail, Value::Null).await.body["total"],
+        3
+    );
+
+    versions.store(true, Ordering::SeqCst);
+    assert_eq!(
+        admin
+            .request("POST", "/v1/admin/icloud/sync", Value::Null)
+            .await
+            .status,
+        StatusCode::ACCEPTED
+    );
+    assert_eq!(completed(&admin, top).await["skipped"], 3);
+    let page = admin
+        .request("GET", &format!("{detail}?limit=1"), Value::Null)
+        .await
+        .body;
+    assert_eq!(page["total"], 1);
+    assert_eq!(page["has_more"], false);
+    let primary = &page["videos"][0];
+    assert_eq!(primary["extension"], "jpg");
+    assert_eq!(primary["variants"][0]["role"], "original");
+    assert_eq!(primary["variants"][1]["role"], "live");
+    let live = &primary["variants"][1]["media"];
+    assert_eq!(live["extension"], "mov");
+    assert_eq!(downloads.load(Ordering::SeqCst), 3);
+
+    verify_motion_access(&media, &router, primary, live).await;
+    worker.abort();
+    provider.abort();
+}
+
+/// Confirm range delivery and that publishing a still does not publish its companions.
+async fn verify_motion_access(media: &Media, router: &Router, primary: &Value, live: &Value) {
+    let playback_url = live["playback_url"].as_str().unwrap();
+    let response = media.content(playback_url, Some("bytes=0-15")).await;
+    assert_eq!(response.status(), StatusCode::PARTIAL_CONTENT);
+    assert_eq!(response.headers()["content-type"], "video/mp4");
+    assert_eq!(
+        &response.into_body().collect().await.unwrap().to_bytes()[..],
+        &source_bytes("IMG_1234.MOV").0[..16]
+    );
+    let visitor = Client::visitor(router);
+    let live_token = live["token"].as_str().unwrap();
+    let public_live = format!("/v1/public/live/{live_token}");
+    assert_eq!(
+        visitor
+            .request("GET", &public_live, Value::Null)
+            .await
+            .status,
+        StatusCode::NOT_FOUND
+    );
+
+    let edited = mori::features::videos::get(&media.state, primary["id"].as_str().unwrap())
+        .await
+        .unwrap();
+    media.visibility(&edited, "public").await;
+    let public = visitor
+        .request("GET", "/v1/albums/versions", Value::Null)
+        .await
+        .body;
+    assert_eq!(public["total"], 1);
+    assert!(public["videos"][0]["variants"].is_null());
+    let motion = mori::features::videos::get(&media.state, live["id"].as_str().unwrap())
+        .await
+        .unwrap();
+    media.visibility(&motion, "public").await;
+    let public = visitor
+        .request("GET", "/v1/albums/versions", Value::Null)
+        .await
+        .body;
+    assert_eq!(public["total"], 1);
+    assert_eq!(
+        public["videos"][0]["variants"][0]["media"]["playback_url"],
+        public_live
+    );
+    assert_eq!(
+        visitor
+            .request("HEAD", &public_live, Value::Null)
+            .await
+            .status,
+        StatusCode::OK
+    );
 }
 
 /// The first rejected album read exposes reconnect guidance and pauses background sync.

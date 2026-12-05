@@ -480,6 +480,32 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/admin/videos/{id}/live": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Serve an authenticated browser-compatible Live Photo movie.
+         * @description # Errors
+         *     Returns authentication, inaccessible-media, range or storage failures.
+         */
+        get: operations["get_v1_admin_videos_id_live"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        /**
+         * Serve an authenticated browser-compatible Live Photo movie.
+         * @description # Errors
+         *     Returns authentication, inaccessible-media, range or storage failures.
+         */
+        head: operations["head_v1_admin_videos_id_live"];
+        patch?: never;
+        trace?: never;
+    };
     "/v1/admin/videos/{id}/poster": {
         parameters: {
             query?: never;
@@ -613,6 +639,32 @@ export interface paths {
         delete?: never;
         options?: never;
         head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/public/live/{token}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Serve a Live Photo movie only while its corresponding MOV is publicly published.
+         * @description # Errors
+         *     Returns 404 for unpublished movies or invalid tokens, or range and storage failures.
+         */
+        get: operations["get_v1_public_live_token"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        /**
+         * Serve a Live Photo movie only while its corresponding MOV is publicly published.
+         * @description # Errors
+         *     Returns 404 for unpublished movies or invalid tokens, or range and storage failures.
+         */
+        head: operations["head_v1_public_live_token"];
         patch?: never;
         trace?: never;
     };
@@ -898,6 +950,11 @@ export interface components {
          * @enum {string}
          */
         Frequency: "hourly" | "six_hours" | "daily" | "weekly";
+        /**
+         * @description Roles ordered by the preferred gallery representation of an Apple Photos item.
+         * @enum {string}
+         */
+        ICloudRole: "live" | "raw" | "original" | "edited";
         /** @description Persisted storage operation with revision guards, retry state, and CDN progress. */
         Job: {
             /**
@@ -945,6 +1002,13 @@ export interface components {
          * @enum {string}
          */
         MediaKind: "image" | "video";
+        /** @description An independently stored resource available inside the parent media viewer. */
+        MediaVariant: {
+            /** @description Authorization-filtered metadata and links for the resource. */
+            media: components["schemas"]["Video"];
+            /** @description How the source uses this file. */
+            role: components["schemas"]["ICloudRole"];
+        };
         /**
          * @description Shared upload optimization preset.
          * @enum {string}
@@ -1205,6 +1269,8 @@ export interface components {
             media_url: string;
             /** @description Display name; uploads receive a fresh server-generated hash. */
             name: string;
+            /** @description Browser-compatible motion preview, when available. */
+            playback_url?: string | null;
             /**
              * Format: int64
              * @description Whether a JPEG poster has been stored.
@@ -1226,6 +1292,8 @@ export interface components {
             state: string;
             /** @description Unpredictable public video identifier independent of display names. */
             token: string;
+            /** @description Other files of this iCloud item that the caller can view. */
+            variants?: components["schemas"]["MediaVariant"][];
             /** @description Requested public or private access policy. */
             visibility: string;
             /**
@@ -2045,6 +2113,46 @@ export interface operations {
             };
         };
     };
+    get_v1_admin_videos_id_live: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Live Photo movie */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    head_v1_admin_videos_id_live: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Live Photo movie */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
     get_v1_admin_videos_id_poster: {
         parameters: {
             query?: never;
@@ -2266,6 +2374,46 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["Session"];
                 };
+            };
+        };
+    };
+    get_v1_public_live_token: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                token: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Published Live Photo movie */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    head_v1_public_live_token: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                token: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Published Live Photo movie */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
         };
     };

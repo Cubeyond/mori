@@ -6,7 +6,7 @@
 use super::{
     Connection,
     model::{AlbumRule, Optimization},
-    posters,
+    playback, posters,
     worker::{WorkerError, call, directory},
 };
 use crate::{
@@ -29,6 +29,44 @@ struct Asset {
     size: i64,
     /// Provider listing timestamp used for quick repeat detection.
     modified: String,
+    /// Master record shared by the original and any additional resources.
+    apple_id: Option<String>,
+    /// The `CloudKit` field used to download this file.
+    resource: Option<String>,
+    /// A second resource in the same inventory can use this item's identity.
+    #[serde(default)]
+    has_versions: bool,
+}
+
+/// Stable per-account asset identity and display precedence of a stored file.
+struct Origin {
+    /// Scoped, opaque identity of the Apple item.
+    group: String,
+    /// Higher-ranked resources are shown first in the gallery.
+    role: crate::features::videos::ICloudRole,
+}
+
+impl Origin {
+    /// Require an explicit source ID and a recognized role before grouping files.
+    fn new(current: &Connection, album: &AlbumRule, asset: &Asset) -> Option<Self> {
+        use crate::features::videos::ICloudRole;
+        let apple_id = asset
+            .apple_id
+            .as_deref()
+            .filter(|id| !id.is_empty() && id.len() <= 512)?;
+        let zone = album.source.split_once('/')?.0;
+        let role = match asset.resource.as_deref()? {
+            "resOriginalRes" => ICloudRole::Original,
+            "resOriginalVidComplRes" => ICloudRole::Live,
+            "resJPEGFullRes" | "resVidFullRes" => ICloudRole::Edited,
+            "resOriginalAltRes" => ICloudRole::Raw,
+            _ => return None,
+        };
+        Some(Self {
+            group: hash(&json!([current.account, zone, apple_id])),
+            role,
+        })
+    }
 }
 
 /// One bounded page of an album inventory.
@@ -161,6 +199,7 @@ async fn sync_album(
             }
         }
         if !page.more {
+            playback::backfill(s, &current.account, &rule.album_id).await?;
             return posters::backfill(s, &current.account, &rule.album_id).await;
         }
     }
@@ -199,16 +238,40 @@ async fn process(
         asset.size,
         asset.modified
     ]));
-    let seen: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM icloud_seen WHERE account=? AND album_id=? AND fingerprint=?)",
+    let origin = Origin::new(current, rule, asset);
+    let seen: Option<bool> = sqlx::query_scalar(
+        "SELECT asset_linked FROM icloud_seen WHERE account=? AND album_id=? AND fingerprint=?",
     )
     .bind(&current.account)
     .bind(&rule.album_id)
     .bind(&fingerprint)
-    .fetch_one(&s.db)
+    .fetch_optional(&s.db)
     .await
     .map_err(|_| WorkerError::Unavailable)?;
-    if seen {
+    if let Some(linked) = seen {
+        if let Some(origin) = origin.filter(|_| !linked && asset.has_versions) {
+            let stage = hash(&json!(["identify", current.account, fingerprint]));
+            let digest: String = current
+                .request_provider(
+                    s,
+                    json!({
+                        "op":"identify","stage":stage,"album":rule.source,"file":asset.path,
+                        "size":asset.size,"max":max,
+                    }),
+                    930,
+                )
+                .await?;
+            record_seen(
+                s,
+                &current.account,
+                &rule.album_id,
+                &fingerprint,
+                &digest,
+                Some(&origin),
+            )
+            .await
+            .map_err(|_| WorkerError::Unavailable)?;
+        }
         return Ok(false);
     }
     let stage = hash(&json!([
@@ -220,12 +283,23 @@ async fn process(
         "op":"prepare","stage":stage,"album":rule.source,"file":asset.path,
         "size":asset.size,"max":max,"extension":extension,"video":video,"optimization":optimization.as_str(),
     }), 1900).await?;
-    let result = install(s, current, rule, &fingerprint, &stage, prepared).await;
+    let result = install(s, current, rule, &stage, &prepared).await;
     if result.is_ok() {
         let _: std::result::Result<Value, _> =
             call(s, json!({"op":"remove","stage":stage}), 10).await;
     }
-    result.map_err(|_| WorkerError::Unavailable)
+    let imported = result.map_err(|_| WorkerError::Unavailable)?;
+    record_seen(
+        s,
+        &current.account,
+        &rule.album_id,
+        &fingerprint,
+        &prepared.source_digest,
+        origin.as_ref(),
+    )
+    .await
+    .map_err(|_| WorkerError::Unavailable)?;
+    Ok(imported)
 }
 
 /// Hash stable structured input without path-separator ambiguity.
@@ -238,9 +312,8 @@ async fn install(
     s: &AppState,
     current: &Connection,
     rule: &AlbumRule,
-    fingerprint: &str,
     stage: &str,
-    prepared: Prepared,
+    prepared: &Prepared,
 ) -> Result<bool> {
     let work = directory(s)?.join("stage").join(stage);
     if !matches!(prepared.file.as_str(), "source" | "optimized") {
@@ -260,7 +333,7 @@ async fn install(
             && previous.payload_digest == prepared.payload_digest)
     }) {
         if previous.state == "uploading" {
-            transfer(s, &previous.upload_id, &previous.video_id, &work, &prepared).await?;
+            transfer(s, &previous.upload_id, &previous.video_id, &work, prepared).await?;
             (previous.upload_id, true)
         } else {
             (previous.upload_id, false)
@@ -289,18 +362,50 @@ async fn install(
             .bind(&current.account).bind(&rule.album_id).bind(&prepared.source_digest)
             .bind(&reservation.video_id).bind(&reservation.id).bind(&prepared.payload_digest)
             .execute(&s.db).await?;
-        transfer(s, &reservation.id, &reservation.video_id, &work, &prepared).await?;
+        transfer(s, &reservation.id, &reservation.video_id, &work, prepared).await?;
         (reservation.id, true)
     };
     drop(access);
     uploads::await_verification(s, &upload_id).await?;
-    sqlx::query("INSERT OR IGNORE INTO icloud_seen(account,album_id,fingerprint) VALUES(?,?,?)")
-        .bind(&current.account)
-        .bind(&rule.album_id)
-        .bind(fingerprint)
-        .execute(&s.db)
-        .await?;
     Ok(imported)
+}
+
+/// Link media only through a verified source digest, leaving any previous association intact.
+async fn record_seen(
+    s: &AppState,
+    account: &str,
+    album: &str,
+    fingerprint: &str,
+    digest: &str,
+    origin: Option<&Origin>,
+) -> Result<()> {
+    let mut tx = s.db.begin().await?;
+    let linked = if let Some(origin) = origin {
+        sqlx::query(
+            "UPDATE videos SET icloud_asset=coalesce(icloud_asset,?),
+             icloud_role=CASE WHEN icloud_asset IS NULL THEN ? ELSE icloud_role END
+             WHERE id=(SELECT video_id FROM icloud_imports WHERE account=? AND album_id=? AND digest=?)",
+        )
+        .bind(&origin.group)
+        .bind(origin.role as i64)
+        .bind(account)
+        .bind(album)
+        .bind(digest)
+        .execute(&mut *tx)
+        .await?
+        .rows_affected() != 0
+    } else {
+        false
+    };
+    sqlx::query("INSERT INTO icloud_seen(account,album_id,fingerprint,asset_linked) VALUES(?,?,?,?) ON CONFLICT DO UPDATE SET asset_linked=max(asset_linked,excluded.asset_linked)")
+        .bind(account)
+        .bind(album)
+        .bind(fingerprint)
+        .bind(linked)
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    Ok(())
 }
 
 /// Upload only the prepared bytes and await durable S3 verification.

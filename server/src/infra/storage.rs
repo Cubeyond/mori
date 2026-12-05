@@ -165,6 +165,11 @@ impl Storage {
     pub fn private_preview(token: &str) -> String {
         format!("private/files/posters/{token}.jpg")
     }
+    /// Keep the browser-compatible Live Photo clip beside private media derivatives.
+    #[must_use]
+    pub fn live_preview(token: &str) -> String {
+        format!("private/files/live/{token}.mp4")
+    }
     /// Keep derivatives distinct from originals within the existing public IAM/OAC prefix.
     #[must_use]
     pub fn published_preview(token: &str) -> String {

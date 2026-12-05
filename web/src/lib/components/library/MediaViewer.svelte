@@ -12,6 +12,8 @@
     Minus,
     ChevronLeft,
     ChevronRight,
+    CirclePlay,
+    Ellipsis,
     RotateCcw,
   } from '@lucide/svelte';
   import type { MediaItem } from '#lib/api/client';
@@ -21,24 +23,48 @@
   import ZoomViewport from './ZoomViewport.svelte';
   /** Navigation is bounded to this gallery's loaded and visible media. */
   let {
-    video,
+    video: item,
     onclose,
     onprevious,
     onnext,
     position = '',
+    onmanage,
   }: {
     video: MediaItem;
     onclose: () => void;
     onprevious?: (() => void) | undefined;
     onnext?: (() => void) | undefined;
     position?: string;
+    onmanage?: ((video: MediaItem) => void) | undefined;
   } = $props();
+  /** A version belongs to the current card and resets when navigating the gallery. */
+  let selected = $state<{ item: string; version: string } | undefined>();
+  const variants = $derived(item.variants ?? []);
+  const live = $derived(variants.find((variant) => variant.role === 'live'));
+  const alternatives = $derived(
+    variants.filter((variant) => variant.role !== 'live'),
+  );
+  const chosen = $derived(
+    selected?.item === item.id
+      ? variants.find((variant) => variant.media.id === selected?.version)
+      : undefined,
+  );
+  const video = $derived(chosen?.media ?? item);
+  /** Make an alternate the active file without changing the gallery's position. */
+  function choose(version: string): void {
+    selected = version === item.id ? undefined : { item: item.id, version };
+  }
+  /** Keep file-specific administration available from the selected version. */
+  function manageVersion(): void {
+    onmanage?.(video);
+  }
   /** Fullscreen belongs to the inner container, keeping the toolbar accessible. */
   let dialog: HTMLDialogElement, frame: HTMLDivElement;
   let zoom = $state<ZoomControls>();
   /** Gesture state and decoding feedback reset independently for every source. */
   let view = $state<View>({ scale: 1, x: 0, y: 0 }),
     failed = $state(false),
+    usePreview = $state(false),
     loading = $state(true),
     retry = $state(0);
   let exitedAt = Number.NEGATIVE_INFINITY;
@@ -85,10 +111,24 @@
     height = video.height > 0 ? video.height : 9;
     view = { scale: 1, x: 0, y: 0 };
     failed = false;
+    usePreview = false;
     loading = true;
     retry = 0;
     notice = '';
   });
+  /** Fall back to the server's JPEG when a browser cannot decode the original. */
+  function imageError(): void {
+    if (
+      !usePreview &&
+      video.poster_url !== null &&
+      video.poster_url !== video.media_url
+    ) {
+      usePreview = true;
+      return;
+    }
+    failed = true;
+    loading = false;
+  }
   /** Request or exit fullscreen without losing navigation or the close button. */
   async function fullscreen(): Promise<void> {
     try {
@@ -236,6 +276,50 @@
       </div>
       <span class="position" aria-live="polite">{position}</span>
       <div class="media-tools">
+        {#if alternatives.length > 0}
+          <select
+            aria-label="Photo version"
+            value={chosen?.role === 'live' ? item.id : video.id}
+            onchange={(event) => {
+              choose(event.currentTarget.value);
+            }}
+          >
+            <option value={item.id}>Current</option>
+            {#each alternatives as variant (variant.media.id)}
+              <option value={variant.media.id}>
+                {variant.role === 'original'
+                  ? 'Original'
+                  : variant.role === 'raw'
+                    ? 'RAW'
+                    : 'Edited'}
+              </option>
+            {/each}
+          </select>
+        {/if}
+        {#if live !== undefined}
+          <button
+            type="button"
+            title={chosen?.role === 'live'
+              ? 'Show still photo'
+              : 'Play Live Photo'}
+            aria-label={chosen?.role === 'live'
+              ? 'Show still photo'
+              : 'Play Live Photo'}
+            aria-pressed={chosen?.role === 'live'}
+            onclick={() => {
+              choose(chosen?.role === 'live' ? item.id : live.media.id);
+            }}><CirclePlay size={21} /></button
+          >
+        {/if}
+        {#if chosen !== undefined && onmanage !== undefined}
+          <button
+            type="button"
+            aria-label="Manage this file"
+            onclick={manageVersion}
+          >
+            <Ellipsis size={21} />
+          </button>
+        {/if}
         <a
           href={video.media_url}
           download={video.name + '.' + video.extension}
@@ -269,7 +353,9 @@
           {#snippet children(transform)}
             {#if video.kind === 'image'}
               <img
-                src={video.media_url}
+                src={usePreview
+                  ? (video.poster_url ?? video.media_url)
+                  : video.media_url}
                 alt="Shared media"
                 class:decoded={!loading && !failed}
                 draggable="false"
@@ -283,12 +369,14 @@
                   }
                   loading = false;
                 }}
-                onerror={() => {
-                  failed = true;
-                  loading = false;
-                }}
+                onerror={imageError}
               />
-            {:else}<Player {video} {transform} onfullscreen={fullscreen} />{/if}
+            {:else}<Player
+                {video}
+                {transform}
+                onfullscreen={fullscreen}
+                startPlaying={chosen?.role === 'live'}
+              />{/if}
           {/snippet}
         </ZoomViewport>
       {/key}
@@ -301,6 +389,7 @@
             type="button"
             onclick={() => {
               failed = false;
+              usePreview = false;
               loading = true;
               retry++;
             }}><RotateCcw size={18} />Retry</button
@@ -397,6 +486,17 @@
   }
   .media-tools {
     margin-left: auto;
+  }
+  .media-tools select {
+    height: 38px;
+    padding: 0 6px;
+    border: 1px solid #ffffff30;
+    border-radius: 7px;
+    color: inherit;
+    background: #1b1b1b;
+  }
+  .media-tools button[aria-pressed='true'] {
+    background: #ffffff20;
   }
   button,
   a {
@@ -506,6 +606,10 @@
     font-size: 14px;
   }
   @media (max-width: 480px) {
+    .viewer-toolbar:has(select),
+    .viewer-toolbar:has([aria-pressed]) {
+      flex-wrap: wrap;
+    }
     .is-fullscreen .position {
       display: none;
     }

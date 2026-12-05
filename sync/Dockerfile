@@ -9,8 +9,10 @@ RUN curl --fail --silent --show-error --location --retry 3 \
     && printf '%s  %s\n' e9e9899508a7ed62cf29367a3b934170bf0691a8f6c34af848d5a57025982234 /tmp/rclone.tar.gz | sha256sum --check \
     && tar -xzf /tmp/rclone.tar.gz --strip-components=1
 COPY sync/rclone-user-album-pagination.patch /tmp/rclone.patch
+COPY sync/rclone-asset-identity.patch /tmp/asset-identity.patch
 COPY sync/rclone-main.go /tmp/rclone-main.go
 RUN git apply --unidiff-zero /tmp/rclone.patch \
+    && git apply --unidiff-zero /tmp/asset-identity.patch \
     && go test ./backend/iclouddrive/api -run TestMoriUserAlbumPagination \
     && CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /usr/local/bin/rclone /tmp/rclone-main.go
 

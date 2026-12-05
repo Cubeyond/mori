@@ -5,6 +5,8 @@
 
 mod import;
 mod model;
+/// Browser-compatible motion previews for imported Live Photos.
+mod playback;
 /// Backfill missing HEIF previews from completed private imports.
 mod posters;
 mod worker;

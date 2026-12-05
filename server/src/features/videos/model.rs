@@ -10,6 +10,31 @@ use serde::{Deserialize, Serialize};
 use sqlx::FromRow;
 use utoipa::ToSchema;
 
+/// Roles ordered by the preferred gallery representation of an Apple Photos item.
+#[derive(Clone, Copy, Serialize, ToSchema, sqlx::Type)]
+#[repr(i64)]
+#[serde(rename_all = "snake_case")]
+pub enum ICloudRole {
+    /// Motion and sound that accompany the still image.
+    Live = 1,
+    /// A RAW companion for an original image.
+    Raw = 2,
+    /// The main source photo or video.
+    Original = 3,
+    /// Apple's rendered appearance after editing.
+    Edited = 4,
+}
+
+/// An independently stored resource available inside the parent media viewer.
+#[derive(Serialize, ToSchema)]
+pub struct MediaVariant {
+    /// How the source uses this file.
+    pub role: ICloudRole,
+    /// Authorization-filtered metadata and links for the resource.
+    #[schema(no_recursion)]
+    pub media: Video,
+}
+
 /// Image/video metadata; the legacy DTO name and API routes preserve existing integrations.
 #[derive(Serialize, FromRow, ToSchema)]
 pub struct Video {
@@ -30,6 +55,9 @@ pub struct Video {
     /// Private preview location; absent values preserve historical video poster paths.
     #[serde(skip_serializing)]
     pub poster_key: Option<String>,
+    /// Motion preview status, independent of the imported original's container.
+    #[serde(skip_serializing)]
+    pub live_preview: i64,
     /// Optional explicit album membership; absent means standalone.
     #[schema(required = true)]
     pub album_id: Option<String>,
@@ -63,6 +91,14 @@ pub struct Video {
     #[sqlx(skip)]
     #[schema(required = true)]
     pub poster_url: Option<String>,
+    /// Browser-compatible motion preview, when available.
+    #[sqlx(skip)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub playback_url: Option<String>,
+    /// Other files of this iCloud item that the caller can view.
+    #[sqlx(skip)]
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub variants: Vec<MediaVariant>,
 }
 impl Video {
     /// Select the current original or derivative after the caller has authorized access.
@@ -128,6 +164,13 @@ impl Video {
                     },
                     self.token
                 )
+            });
+        }
+        if self.live_preview == 1 {
+            self.playback_url = Some(if admin {
+                format!("/v1/admin/videos/{}/live", self.id)
+            } else {
+                format!("/v1/public/live/{}", self.token)
             });
         }
         self

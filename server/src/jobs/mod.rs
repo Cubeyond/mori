@@ -387,6 +387,9 @@ async fn withdraw(s: &AppState, job: &Job, v: &videos::Video) -> anyhow::Result<
 
     if matches!(job.kind.as_str(), "delete" | "delete_private") {
         let storage = s.storage.get()?;
+        if v.live_preview == 1 {
+            storage.delete(Storage::live_preview(&v.token)).await?;
+        }
         storage.delete(v.private_source()).await?;
         storage.delete(v.private_poster()).await?;
         storage

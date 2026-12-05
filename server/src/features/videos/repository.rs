@@ -3,7 +3,7 @@
 
 //! Metadata access keeps visitor filtering and collection ordering in one place.
 
-use super::{Video, VideoPage};
+use super::{ICloudRole, MediaVariant, Video, VideoPage};
 use crate::{
     app::AppState,
     http::{
@@ -11,7 +11,8 @@ use crate::{
         pagination::Page,
     },
 };
-use sqlx::{QueryBuilder, Sqlite};
+use sqlx::{FromRow, QueryBuilder, Sqlite, SqliteConnection};
+use std::collections::HashMap;
 
 /// Load a video record that has not completed deletion.
 ///
@@ -51,9 +52,9 @@ pub async fn collection(state: &AppState, scope: Collection<'_>, page: &Page) ->
             .replace('%', "\\%")
             .replace('_', "\\_")
     );
-    let mut query = QueryBuilder::<Sqlite>::new("SELECT * FROM videos WHERE ");
+    let mut query = QueryBuilder::<Sqlite>::new("SELECT v.* FROM videos v WHERE ");
     constrain(&mut query, scope, &pattern);
-    let mut count = QueryBuilder::<Sqlite>::new("SELECT COUNT(*) FROM videos WHERE ");
+    let mut count = QueryBuilder::<Sqlite>::new("SELECT COUNT(*) FROM videos v WHERE ");
     constrain(&mut count, scope, &pattern);
     let mut tx = state.db.begin().await?;
     let total: i64 = count.build_query_scalar().fetch_one(&mut *tx).await?;
@@ -65,14 +66,19 @@ pub async fn collection(state: &AppState, scope: Collection<'_>, page: &Page) ->
         .push(" OFFSET ")
         .push_bind(page.offset());
     let mut rows: Vec<Video> = query.build_query_as().fetch_all(&mut *tx).await?;
-    tx.commit().await?;
     let has_more = rows.len() > page.limit();
     rows.truncate(page.limit());
+    let admin = !matches!(scope, Collection::PublicAlbum(_));
+    let mut variants = variants(state, &mut tx, &rows, admin).await?;
+    tx.commit().await?;
     Ok(VideoPage {
         total,
         videos: rows
             .into_iter()
-            .map(|video| video.links(state, !matches!(scope, Collection::PublicAlbum(_))))
+            .map(|mut video| {
+                video.variants = variants.remove(&video.id).unwrap_or_default();
+                video.links(state, admin)
+            })
             .collect(),
         has_more,
     })
@@ -80,23 +86,86 @@ pub async fn collection(state: &AppState, scope: Collection<'_>, page: &Page) ->
 
 /// Apply identical visibility and literal-name predicates to counts and result pages.
 fn constrain(query: &mut QueryBuilder<Sqlite>, scope: Collection<'_>, pattern: &str) {
-    match scope {
-        Collection::Library => {
-            query.push("state!='deleted' AND state NOT IN ('failed','uploading','verifying')");
-        }
-        Collection::Album(id) => {
-            query
-                .push("state!='deleted' AND state NOT IN ('failed','uploading','verifying') AND album_id=")
-                .push_bind(id);
-        }
-        Collection::PublicAlbum(id) => {
-            query
-                .push("visibility='public' AND state='published' AND album_id=")
-                .push_bind(id);
-        }
+    let admin = !matches!(scope, Collection::PublicAlbum(_));
+    query.push(if admin {
+        "v.state NOT IN ('deleted','failed','uploading','verifying')"
+    } else {
+        "v.visibility='public' AND v.state='published'"
+    });
+    if let Collection::Album(id) | Collection::PublicAlbum(id) = scope {
+        query.push(" AND v.album_id=").push_bind(id);
     }
+    representative(query, admin);
     query
         .push(" AND name LIKE ")
         .push_bind(pattern)
         .push(" ESCAPE '\\'");
+}
+
+/// Keep the best authorized version in the same Mori album, including unfiled media.
+pub fn representative(query: &mut QueryBuilder<Sqlite>, admin: bool) {
+    query.push(
+        " AND (v.icloud_asset IS NULL OR NOT EXISTS (
+        SELECT 1 FROM videos other WHERE other.icloud_asset=v.icloud_asset
+        AND other.album_id IS v.album_id
+        AND (other.icloud_role,other.created_at,other.id)>(v.icloud_role,v.created_at,v.id)",
+    );
+    query.push(if admin {
+        " AND other.state NOT IN ('deleted','failed','uploading','verifying')"
+    } else {
+        " AND other.visibility='public' AND other.state='published'"
+    });
+    query.push("))");
+}
+
+/// A page member and one of its alternate files.
+#[derive(FromRow)]
+struct VariantRow {
+    /// Representative of the parent gallery item.
+    parent_id: String,
+    /// Source media role for the viewer's controls.
+    icloud_role: ICloudRole,
+    /// The alternate file at the same access level as the parent query.
+    #[sqlx(flatten)]
+    video: Video,
+}
+
+/// Load at most one available file per role for the items on this page.
+async fn variants(
+    state: &AppState,
+    db: &mut SqliteConnection,
+    rows: &[Video],
+    admin: bool,
+) -> Result<HashMap<String, Vec<MediaVariant>>> {
+    if rows.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let mut query = QueryBuilder::new("SELECT * FROM (
+        SELECT selected.id AS parent_id,v.*,
+          row_number() OVER (PARTITION BY selected.id,v.icloud_role ORDER BY v.created_at DESC,v.id DESC) AS priority
+        FROM videos selected JOIN videos v ON v.icloud_asset=selected.icloud_asset
+          AND v.album_id IS selected.album_id AND v.icloud_role<>selected.icloud_role
+        WHERE selected.id IN (");
+    let mut ids = query.separated(", ");
+    for video in rows {
+        ids.push_bind(&video.id);
+    }
+    query.push(")").push(if admin {
+        " AND v.state IN ('ready','published','publishing','revoking')"
+    } else {
+        " AND v.visibility='public' AND v.state='published'"
+    });
+    query.push(") WHERE priority=1 ORDER BY parent_id,icloud_role DESC");
+    let alternates = query.build_query_as::<VariantRow>().fetch_all(db).await?;
+    let mut grouped: HashMap<String, Vec<MediaVariant>> = HashMap::new();
+    for row in alternates {
+        grouped
+            .entry(row.parent_id)
+            .or_default()
+            .push(MediaVariant {
+                role: row.icloud_role,
+                media: row.video.links(state, admin),
+            });
+    }
+    Ok(grouped)
 }

@@ -3,15 +3,14 @@
 
 //! Repair missing HEIF previews with one bounded read of an existing private original.
 
-use super::worker::{WorkerError, call, directory};
+use super::worker::{WorkerError, call, directory, stage_original};
 use crate::{
     app::{AppState, random_id},
     features::{uploads, videos},
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
-use std::{path::Path, time::Duration};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use std::path::Path;
 
 /// Result of decoding a staged HEIF primary image.
 #[derive(Deserialize)]
@@ -99,31 +98,7 @@ async fn repair(
     work: &Path,
     stage: &str,
 ) -> Result<bool, WorkerError> {
-    let storage = s.storage.get().map_err(|_| WorkerError::Unavailable)?;
-    let size = u64::try_from(video.size).map_err(|_| WorkerError::Unavailable)?;
-    tokio::time::timeout(Duration::from_secs(90), async {
-        let object = storage
-            .s3
-            .get_object()
-            .bucket(&storage.bucket)
-            .key(video.private_source())
-            .send()
-            .await
-            .map_err(|_| WorkerError::Unavailable)?;
-        let mut source = object.body.into_async_read().take(size + 1);
-        let mut file = tokio::fs::File::create(work.join("source"))
-            .await
-            .map_err(|_| WorkerError::Unavailable)?;
-        let bytes = tokio::io::copy(&mut source, &mut file)
-            .await
-            .map_err(|_| WorkerError::Unavailable)?;
-        if bytes != size {
-            return Err(WorkerError::Unavailable);
-        }
-        file.flush().await.map_err(|_| WorkerError::Unavailable)
-    })
-    .await
-    .map_err(|_| WorkerError::Unavailable)??;
+    stage_original(s, video, work).await?;
     let poster: HeifPreview = call(s, json!({"op":"heif_poster","stage":stage}), 35).await?;
     if !poster.poster {
         return Ok(false);

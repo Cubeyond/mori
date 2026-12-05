@@ -4,6 +4,7 @@
 
 import configparser
 import contextlib
+from collections import Counter
 import datetime as dt
 import base64
 import hashlib
@@ -294,7 +295,7 @@ class Connector:
             account = connection["account"]
             identity = f"china:{account}" if session.get("region") == "china" else account
             # Re-list albums whose old rclone cache may have skipped ranks.
-            namespace = hashlib.sha256(f"album-rank-v2:{identity}".encode()).hexdigest()
+            namespace = hashlib.sha256(f"album-assets-v3:{identity}".encode()).hexdigest()
             self.active = Remote("photos", {
                 "type": "iclouddrive", "service": "photos", "apple_id": account,
                 **session,
@@ -320,11 +321,18 @@ class Connector:
         path, offset = request["album"], request["offset"]
         key = (self.generation, path)
         if offset == 0 or not self.inventory or self.inventory[0] != key:
-            items = [
-                {"path": item["Path"], "size": item["Size"], "modified": item.get("ModTime") or ""}
-                for item in list_remote(remote, path, {"filesOnly": True}, timeout=600)
-                if not item.get("IsDir") and valid_path(item["Path"])
-            ]
+            items = []
+            for item in list_remote(remote, path, {"filesOnly": True, "metadata": True}, timeout=600):
+                if item.get("IsDir") or not valid_path(item["Path"]):
+                    continue
+                metadata = item.get("Metadata") or {}
+                items.append({"path": item["Path"], "size": item["Size"],
+                              "modified": item.get("ModTime") or "",
+                              "apple_id": metadata.get("mori-icloud-asset"),
+                              "resource": metadata.get("mori-icloud-resource")})
+            counts = Counter(item["apple_id"] for item in items if item["apple_id"])
+            for item in items:
+                item["has_versions"] = counts[item["apple_id"]] > 1
         else:
             items = self.inventory[1]
         end = offset + FILE_PAGE
@@ -353,11 +361,15 @@ class Connector:
             work = stage_path(request["stage"])
             disk_budget(work, 0)
             return heif_poster(work / "source", work / "poster.jpg")
+        if operation == "live_preview":
+            return live_preview(stage_path(request["stage"]))
         remote = self.reader(request["connection"])
         if operation == "albums":
             return self.response(albums(remote))
         if operation == "files":
             return self.response(self.files(remote, request))
+        if operation == "identify":
+            return self.response(identify(remote, request))
         if operation == "prepare":
             return self.response(prepare(remote, request))
         raise Failure("unavailable")
@@ -634,6 +646,43 @@ def sha256(path):
     """Hash a disk file in bounded chunks."""
     with path.open("rb") as file:
         return hashlib.file_digest(file, "sha256").hexdigest()
+
+
+def live_preview(work):
+    """Encode a short browser-compatible movie without touching the stored original."""
+    source = work / "source"
+    target = work / "live.mp4"
+    tracks, length = get_probe(source)
+    track = next((t for t in tracks if t.get("codec_type") == "video"), {})
+    width, height = dimensions(track)
+    if not 0 < length <= 12 or not 0 < width * height <= 20_000_000:
+        return False
+    limit = 12 * 1024**2
+    disk_budget(work, limit)
+    options = [
+        "-map", "0:v:0", "-map", "0:a:0?", "-map_metadata", "-1", "-map_chapters", "-1",
+        "-vf", "scale=w='min(1280,iw)':h='min(1280,ih)':force_original_aspect_ratio=decrease:force_divisible_by=2,setsar=1",
+        "-fpsmax", "30", "-c:v", "libx264", "-preset", "veryfast", "-crf", "23",
+        "-pix_fmt", "yuv420p", "-maxrate", "4M", "-bufsize", "8M", "-c:a", "aac", "-ac", "2",
+        "-movflags", "+faststart", "-fs", str(limit),
+    ]
+    if ffmpeg(source, target, options, 40):
+        output_tracks, output_length = get_probe(target)
+        if output_tracks and abs(output_length - length) < 0.5 and 16 <= target.stat().st_size <= limit:
+            return True
+    target.unlink(missing_ok=True)
+    return False
+
+
+def identify(remote, request):
+    """Hash an existing import's source without rendering or sending it to S3."""
+    work = stage_path(request["stage"])
+    work.mkdir(exist_ok=True)
+    try:
+        disk_budget(work, request["size"] if request["size"] > 0 else request["max"])
+        return sha256(read_source(remote, request, work))
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
 
 
 def heif_poster(source, poster):

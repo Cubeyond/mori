@@ -1,0 +1,24 @@
+--- a/backend/iclouddrive/api/photos.go
++++ b/backend/iclouddrive/api/photos.go
+@@ -359,0 +360 @@
++	ParentID    string // Master record for an additional resource.
+@@ -376,0 +378 @@
++		ParentID:    p.ID,
+--- a/backend/iclouddrive/icloudphotos.go
++++ b/backend/iclouddrive/icloudphotos.go
+@@ -49,0 +50 @@
++	assetID     string // Master record shared by all versions of an item.
+@@ -326,0 +328,4 @@
++	assetID := photo.ParentID
++	if assetID == "" && photo.ResourceKey == "resOriginalRes" {
++		assetID = photo.ID
++	}
+@@ -331,0 +337 @@
++		assetID:     assetID,
+@@ -476 +482,5 @@
+-	metadata := make(fs.Metadata, 5)
++	metadata := make(fs.Metadata, 7)
++	if o.assetID != "" {
++		metadata["mori-icloud-asset"] = o.assetID
++		metadata["mori-icloud-resource"] = o.resourceKey
++	}
