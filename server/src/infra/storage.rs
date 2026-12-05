@@ -165,10 +165,15 @@ impl Storage {
     pub fn private_preview(token: &str) -> String {
         format!("private/files/posters/{token}.jpg")
     }
-    /// Keep the browser-compatible Live Photo clip beside private media derivatives.
+    /// Keep compatible browser movies at the existing Live Photo storage path.
     #[must_use]
     pub fn live_preview(token: &str) -> String {
         format!("private/files/live/{token}.mp4")
+    }
+    /// Store a high-resolution photo preview separately from the grid thumbnail.
+    #[must_use]
+    pub fn photo_preview(token: &str) -> String {
+        format!("private/files/previews/{token}.jpg")
     }
     /// Keep derivatives distinct from originals within the existing public IAM/OAC prefix.
     #[must_use]

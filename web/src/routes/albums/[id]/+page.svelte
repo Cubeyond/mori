@@ -191,12 +191,13 @@
     const timer = setInterval(() => {
       if (
         !document.hidden &&
+        document.querySelector('dialog[open]') === null &&
         $session.authenticated &&
         !editingAlbum &&
         editingVideo === null
       )
         void refresh();
-    }, 10000);
+    }, 30000);
     return () => {
       window.removeEventListener('mori:library-changed', changed);
       clearInterval(timer);

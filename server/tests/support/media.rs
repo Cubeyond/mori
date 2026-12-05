@@ -46,6 +46,11 @@ impl Media {
         self.fixture
             .reads(&format!("/test-bucket/{}", video.private_poster()))
     }
+    /// Count object operations needed to start original playback.
+    pub fn source_reads(&self, video: &Video) -> (usize, usize) {
+        self.fixture
+            .reads(&format!("/test-bucket/{}", video.private_source()))
+    }
     /// Suspend the next object write to exercise concurrent upload transitions.
     pub fn pause_put(&self) -> super::s3::PausedPut {
         self.fixture.pause_put()

@@ -89,12 +89,12 @@ pub async fn poster(
     stream(s, h, method, id, true).await
 }
 
-/// Serve an authenticated browser-compatible Live Photo movie.
+/// Serve an authenticated browser-compatible movie at the existing playback address.
 ///
 /// # Errors
 /// Returns authentication, inaccessible-media, range or storage failures.
 #[utoipa::path(get, path = "/v1/admin/videos/{id}/live", params(("id" = String, Path)),
-    responses((status = 200, description = "Live Photo movie")), security(("session" = [])))]
+    responses((status = 200, description = "Browser-compatible MP4")), security(("session" = [])))]
 pub async fn live(
     State(s): State<AppState>,
     _admin: Admin,
@@ -112,12 +112,12 @@ pub async fn live(
     live_resource(&s, &h, method, &v).await
 }
 
-/// Serve a Live Photo movie only while its corresponding MOV is publicly published.
+/// Serve browser-compatible playback only while its corresponding video is published.
 ///
 /// # Errors
 /// Returns 404 for unpublished movies or invalid tokens, or range and storage failures.
 #[utoipa::path(get, path = "/v1/public/live/{token}", params(("token" = String, Path)),
-    responses((status = 200, description = "Published Live Photo movie")))]
+    responses((status = 200, description = "Published browser-compatible MP4")))]
 pub async fn public_live(
     State(s): State<AppState>,
     h: HeaderMap,
@@ -127,17 +127,60 @@ pub async fn public_live(
     if !valid_token(&token) {
         return Err(missing());
     }
-    let v: Video = sqlx::query_as("SELECT * FROM videos WHERE token=? AND visibility='public' AND state='published' AND live_preview=1")
+    let v: Video = sqlx::query_as("SELECT * FROM videos WHERE token=? AND visibility='public' AND state='published' AND playback_status=1")
         .bind(token).fetch_optional(&s.db).await?.ok_or_else(missing)?;
     live_resource(&s, &h, method, &v).await
 }
 
 /// Authorize access to the H.264 derivative before reusing normal media range handling.
 async fn live_resource(s: &AppState, h: &HeaderMap, method: Method, v: &Video) -> Result<Response> {
-    if v.live_preview != 1 {
+    if v.playback_status != 1 {
         return Err(missing());
     }
-    stream_object(s, h, method, v, Resource::Live).await
+    stream_object(s, h, method, v, Resource::Playback).await
+}
+
+/// Serve a high-resolution JPEG to an authenticated viewer.
+/// # Errors
+/// Returns authentication, inaccessible-media, range, or storage failures.
+#[utoipa::path(get, path = "/v1/admin/videos/{id}/photo-preview", params(("id" = String, Path)),
+    responses((status = 200, description = "High-resolution JPEG")), security(("session" = [])))]
+pub async fn photo_preview(
+    State(s): State<AppState>,
+    _admin: Admin,
+    h: HeaderMap,
+    method: Method,
+    Path(id): Path<String>,
+) -> Result<Response> {
+    let v = get(&s, &id).await?;
+    if v.photo_preview != 1
+        || !matches!(
+            v.state.as_str(),
+            "ready" | "published" | "publishing" | "revoking"
+        )
+    {
+        return Err(missing());
+    }
+    stream_object(&s, &h, method, &v, Resource::Photo).await
+}
+
+/// Serve an image preview only while the source is publicly published.
+/// # Errors
+/// Returns 404 for inaccessible or unavailable previews, or range and storage failures.
+#[utoipa::path(get, path = "/v1/public/photo-preview/{token}", params(("token" = String, Path)),
+    responses((status = 200, description = "Published high-resolution JPEG")))]
+pub async fn public_photo_preview(
+    State(s): State<AppState>,
+    h: HeaderMap,
+    method: Method,
+    Path(token): Path<String>,
+) -> Result<Response> {
+    if !valid_token(&token) {
+        return Err(missing());
+    }
+    let v: Video = sqlx::query_as("SELECT * FROM videos WHERE token=? AND visibility='public' AND state='published' AND photo_preview=1")
+        .bind(token).fetch_optional(&s.db).await?.ok_or_else(missing)?;
+    stream_object(&s, &h, method, &v, Resource::Photo).await
 }
 
 /// Deliveries with distinct storage keys and response types.
@@ -147,8 +190,10 @@ enum Resource {
     Original,
     /// A JPEG thumbnail.
     Poster,
-    /// An H.264 MP4 motion preview.
-    Live,
+    /// A high-resolution JPEG for the viewer.
+    Photo,
+    /// An H.264 browser-compatible MP4.
+    Playback,
 }
 /// Acquire an independent poster budget without rejecting a gallery's parallel cover requests.
 ///
@@ -232,61 +277,58 @@ async fn stream_object(
 ) -> Result<Response> {
     let storage = s.storage.get()?;
     let poster = kind == Resource::Poster;
-    let key = if kind == Resource::Live {
-        Storage::live_preview(&v.token)
-    } else {
-        v.content_key(poster)
+    let key = match kind {
+        Resource::Playback => Storage::live_preview(&v.token),
+        Resource::Photo => Storage::photo_preview(&v.token),
+        _ => v.content_key(poster),
     };
-    if poster && method == Method::GET && !h.contains_key(header::RANGE) {
-        let permit = stream_permit(s, true).await?;
-        let object = storage
-            .s3
-            .get_object()
-            .bucket(&storage.bucket)
-            .key(&key)
-            .send()
-            .await
-            .map_err(anyhow::Error::from)?;
-        let mut builder = response_headers(v, kind);
-        if let Some(length) = object.content_length() {
-            builder = builder.header(header::CONTENT_LENGTH, length);
-        }
-        if let Some(etag) = object.e_tag() {
-            builder = builder.header(header::ETAG, etag);
-        }
-        return stream_body(builder, object.body, permit);
-    }
-    let head = storage
-        .s3
-        .head_object()
-        .bucket(&storage.bucket)
-        .key(&key)
-        .send()
-        .await
-        .map_err(anyhow::Error::from)?;
-    let size = u64::try_from(head.content_length.unwrap_or(0))
-        .map_err(|_| bad("Invalid stored object length"))?;
+    let known_size = match kind {
+        Resource::Original => v.size,
+        Resource::Playback => v.playback_size,
+        _ => 0,
+    };
+    let needs_head = method == Method::HEAD
+        || (h.contains_key(header::RANGE) && (known_size <= 0 || h.contains_key(header::IF_RANGE)));
+    let head = if needs_head {
+        Some(
+            storage
+                .s3
+                .head_object()
+                .bucket(&storage.bucket)
+                .key(&key)
+                .send()
+                .await
+                .map_err(anyhow::Error::from)?,
+        )
+    } else {
+        None
+    };
+    let size = u64::try_from(
+        head.as_ref()
+            .and_then(aws_sdk_s3::operation::head_object::HeadObjectOutput::content_length)
+            .unwrap_or(known_size),
+    )
+    .map_err(|_| bad("Invalid stored object length"))?;
     let mut builder = response_headers(v, kind);
-    if let Some(etag) = &head.e_tag {
-        builder = builder.header(header::ETAG, etag);
-    }
+    let head_etag = head
+        .as_ref()
+        .and_then(aws_sdk_s3::operation::head_object::HeadObjectOutput::e_tag);
     let range = if method == Method::GET
-        && h.get(header::IF_RANGE).is_none_or(|value| {
-            Some(value.as_bytes()) == head.e_tag.as_ref().map(std::string::String::as_bytes)
-        }) {
+        && h.get(header::IF_RANGE)
+            .is_none_or(|value| Some(value.as_bytes()) == head_etag.map(str::as_bytes))
+    {
         h.get(header::RANGE)
             .map(|v| v.to_str().ok().and_then(|r| byte_range(r, size)))
     } else {
         None
     };
     let mut request = storage.s3.get_object().bucket(&storage.bucket).key(key);
-    let length = match range {
+    match range {
         Some(Some((start, end))) => {
             builder = builder
                 .status(StatusCode::PARTIAL_CONTENT)
                 .header(header::CONTENT_RANGE, format!("bytes {start}-{end}/{size}"));
             request = request.range(format!("bytes={start}-{end}"));
-            end - start + 1
         }
         Some(None) => {
             return builder
@@ -295,16 +337,25 @@ async fn stream_object(
                 .body(Body::empty())
                 .map_err(|_| bad("Invalid range response"));
         }
-        None => size,
-    };
-    builder = builder.header(header::CONTENT_LENGTH, length);
+        None => (),
+    }
     if method == Method::HEAD {
+        if let Some(etag) = head_etag {
+            builder = builder.header(header::ETAG, etag);
+        }
         return builder
+            .header(header::CONTENT_LENGTH, size)
             .body(Body::empty())
             .map_err(|_| bad("Invalid HEAD response"));
     }
     let permit = stream_permit(s, poster).await?;
     let object = request.send().await.map_err(anyhow::Error::from)?;
+    if let Some(length) = object.content_length() {
+        builder = builder.header(header::CONTENT_LENGTH, length);
+    }
+    if let Some(etag) = object.e_tag() {
+        builder = builder.header(header::ETAG, etag);
+    }
     stream_body(builder, object.body, permit)
 }
 
@@ -329,9 +380,9 @@ fn response_headers(v: &Video, kind: Resource) -> axum::http::response::Builder 
         .header(
             header::CONTENT_TYPE,
             match kind {
-                Resource::Poster => "image/jpeg",
+                Resource::Poster | Resource::Photo => "image/jpeg",
                 Resource::Original => super::content_type(&v.extension),
-                Resource::Live => "video/mp4",
+                Resource::Playback => "video/mp4",
             },
         )
         .header(header::ACCEPT_RANGES, "bytes")

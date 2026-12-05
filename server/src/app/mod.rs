@@ -226,7 +226,7 @@ impl AppState {
             config: Arc::new(config),
             password_slots: Arc::new(Semaphore::new(1)),
             preview_slots: Arc::new(Semaphore::new(2)),
-            poster_slots: Arc::new(Semaphore::new(4)),
+            poster_slots: Arc::new(Semaphore::new(8)),
             origin_secret,
             login_backoff: Arc::new(tokio::sync::Mutex::new((0, 0))),
             job_wakeup: Arc::new(tokio::sync::Notify::new()),

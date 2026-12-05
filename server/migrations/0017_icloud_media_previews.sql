@@ -1,0 +1,3 @@
+ALTER TABLE videos RENAME COLUMN live_preview TO playback_status;
+ALTER TABLE videos ADD COLUMN playback_size INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE videos ADD COLUMN photo_preview INTEGER NOT NULL DEFAULT 0;

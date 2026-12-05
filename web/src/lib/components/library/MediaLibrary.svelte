@@ -206,9 +206,14 @@
     document.addEventListener('visibilitychange', visible);
 
     const timer = setInterval(() => {
-      if (!document.hidden && $session.authenticated && editing === null)
+      if (
+        !document.hidden &&
+        document.querySelector('dialog[open]') === null &&
+        $session.authenticated &&
+        editing === null
+      )
         void refresh();
-    }, 10000);
+    }, 30000);
     return () => {
       lifecycle.abort();
       request?.abort();

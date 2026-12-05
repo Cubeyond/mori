@@ -59,6 +59,8 @@ fn api() -> OpenApiRouter<AppState> {
         .routes(routes!(videos::content))
         .routes(routes!(videos::live))
         .routes(routes!(videos::public_live))
+        .routes(routes!(videos::photo_preview))
+        .routes(routes!(videos::public_photo_preview))
         .routes(routes!(videos::poster, uploads::poster))
         .routes(routes!(
             uploads::create,
@@ -145,6 +147,8 @@ pub fn openapi() -> utoipa::openapi::OpenApi {
         "/v1/admin/videos/{id}/poster",
         "/v1/admin/videos/{id}/live",
         "/v1/public/live/{token}",
+        "/v1/admin/videos/{id}/photo-preview",
+        "/v1/public/photo-preview/{token}",
     ] {
         if let Some(item) = spec.paths.paths.get_mut(path) {
             item.head = item.get.clone();

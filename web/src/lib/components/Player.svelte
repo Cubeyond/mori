@@ -14,11 +14,13 @@
     VolumeX,
     Ellipsis,
     Download,
+    Image,
   } from '@lucide/svelte';
   import type { MediaItem } from '#lib/api/client';
   import { buttonVariants } from '#lib/components/ui/button/variants';
   import { shareValue } from '#lib/features/sharing';
   import CopyButton from './CopyButton.svelte';
+  import PlayIndicator from './library/PlayIndicator.svelte';
   /** Video metadata and optional administrator inspector callback. */
   let {
     video,
@@ -26,12 +28,14 @@
     transform = '',
     onfullscreen,
     startPlaying = false,
+    onstill,
   }: {
     video: MediaItem;
     onmanage?: ((video: MediaItem) => void) | undefined;
     transform?: string;
     onfullscreen?: (() => Promise<void>) | undefined;
     startPlaying?: boolean;
+    onstill?: (() => void) | undefined;
   } = $props();
   /** Bound native video element; sources are attached only after explicit playback intent. */
   let media: HTMLVideoElement;
@@ -53,6 +57,11 @@
   let notice = $state('');
   /** Playback failure presented without exposing private storage details. */
   let failure = $state('');
+  /** Keep slow initial buffers distinguishable from a paused frame. */
+  let buffering = $state(false);
+  const ready = $derived(
+    ['ready', 'published', 'publishing', 'revoking'].includes(video.state),
+  );
   /** Sharing controls are available only for fully published public videos. */
   const shareable = $derived(
     video.visibility === 'public' && video.state === 'published',
@@ -73,12 +82,14 @@
     if (!media.isConnected) return;
     try {
       if (media.paused) {
+        buffering = media.readyState < HTMLMediaElement.HAVE_FUTURE_DATA;
         window.dispatchEvent(
           new CustomEvent('mori:play', { detail: video.id }),
         );
         await media.play();
       } else media.pause();
     } catch (error) {
+      buffering = false;
       if (
         error instanceof DOMException &&
         (error.name === 'AbortError' || error.name === 'NotAllowedError')
@@ -126,6 +137,7 @@
   /** Reveal controls on touch before starting playback, while preserving keyboard activation. */
   function surface(event: MouseEvent) {
     if (
+      paused ||
       event.detail === 0 ||
       !('pointerType' in event) ||
       event.pointerType !== 'touch'
@@ -172,9 +184,14 @@
     bind:currentTime={time}
     bind:duration
     bind:muted
-    onerror={() =>
-      (failure =
-        'Could not load this video. Please retry or check browser support.')}
+    onwaiting={() => (buffering = !media.paused)}
+    onplaying={() => (buffering = false)}
+    onpause={() => (buffering = false)}
+    onerror={() => {
+      buffering = false;
+      failure =
+        'Could not load this video. Please retry or check browser support.';
+    }}
     aria-label={video.name}><track kind="captions" /></video
   >
   {#if !['ready', 'published', 'publishing', 'revoking'].includes(video.state)}<div
@@ -190,14 +207,20 @@
             : 'Verifying video…'}
     </div>{/if}
   <button
+    type="button"
     class="surface"
-    aria-label={opened
-      ? paused
-        ? `Play ${video.name}`
-        : `Pause ${video.name}`
-      : `Show controls for ${video.name}`}
+    disabled={!ready}
+    aria-label={paused
+      ? onstill === undefined
+        ? 'Play video'
+        : 'Play Live Photo'
+      : 'Pause playback'}
     onclick={surface}
-  ></button>
+  >
+    {#if ready && paused && !buffering}<PlayIndicator />{/if}
+  </button>
+  {#if buffering}<span class="buffering" role="status">Loading video…</span
+    >{/if}
   <div class="top controls">
     {#if shareable}<CopyButton
         value={shareValue(video, 'media')}
@@ -219,6 +242,18 @@
       >{/if}
   </div>
   <div class="bottom controls">
+    {#if onstill !== undefined}
+      <Button
+        variant="ghost"
+        size="icon"
+        type="button"
+        class="icon-button shrink-0"
+        aria-label="Show still photo"
+        onclick={onstill}
+      >
+        <Image size={19} strokeWidth={1.5} />
+      </Button>
+    {/if}
     <Button
       variant="ghost"
       size="icon"
@@ -336,6 +371,17 @@
     background: transparent;
     width: 100%;
     height: 100%;
+    display: grid;
+    place-items: center;
+  }
+  .buffering {
+    position: absolute;
+    inset: 0;
+    display: grid;
+    place-items: center;
+    color: #f5f5f5;
+    text-shadow: 0 1px 3px #000;
+    pointer-events: none;
   }
   video {
     pointer-events: none;

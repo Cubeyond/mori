@@ -77,18 +77,8 @@ async fn provider(
                 tokio::fs::create_dir_all(&path).await.unwrap();
                 json!({})
             }
-            "heif_poster" => {
-                let path = root.join("stage").join(request["stage"].as_str().unwrap());
-                assert_eq!(tokio::fs::read(path.join("source")).await.unwrap(), bytes);
-                tokio::fs::write(
-                    path.join("poster.jpg"),
-                    include_bytes!("../fixtures/image.jpg"),
-                )
-                .await
-                .unwrap();
-                json!({"width":800,"height":600,"poster":true})
-            }
-            "live_preview" => {
+            "heif_poster" | "photo_preview" => fixture_photo(&root, &request, bytes).await,
+            "live_preview" | "playback_preview" => {
                 let path = root.join("stage").join(request["stage"].as_str().unwrap());
                 let motion = source_bytes("IMG_1234.MOV").0;
                 assert_eq!(tokio::fs::read(path.join("source")).await.unwrap(), motion);
@@ -123,6 +113,24 @@ async fn provider(
             .await
             .unwrap();
         socket.write_all(&reply).await.unwrap();
+    }
+}
+
+/// Confirm both preview operations read the stored source and use separate output paths.
+async fn fixture_photo(root: &Path, request: &Value, bytes: &[u8]) -> Value {
+    let path = root.join("stage").join(request["stage"].as_str().unwrap());
+    let poster = request["op"] == "heif_poster";
+    assert_eq!(tokio::fs::read(path.join("source")).await.unwrap(), bytes);
+    tokio::fs::write(
+        path.join(if poster { "poster.jpg" } else { "photo.jpg" }),
+        include_bytes!("../fixtures/image.jpg"),
+    )
+    .await
+    .unwrap();
+    if poster {
+        json!({"width":800,"height":600,"poster":true})
+    } else {
+        json!(true)
     }
 }
 
@@ -228,6 +236,15 @@ async fn icloud_import_uses_existing_album_and_durable_deduplication() {
     assert_eq!(poster, 1);
     let repaired = mori::features::videos::get(&state, &video).await.unwrap();
     assert_eq!((repaired.width, repaired.height), (800, 600));
+    let photo = media
+        .content(&format!("/v1/admin/videos/{video}/photo-preview"), None)
+        .await;
+    assert_eq!(photo.status(), StatusCode::OK);
+    assert_eq!(photo.headers()["content-type"], "image/jpeg");
+    assert_eq!(
+        &photo.into_body().collect().await.unwrap().to_bytes()[..],
+        include_bytes!("../fixtures/image.jpg")
+    );
     assert!(valid_token(&name));
     assert!(key.starts_with(&format!("private/imports/icloud/{id}/")));
     assert!(!key.contains("IMG_1234"));
@@ -306,10 +323,15 @@ async fn icloud_backfill_groups_existing_files_and_serves_authorized_motion() {
         StatusCode::NO_CONTENT
     );
     assert_eq!(completed(&admin, top).await["imported"], 3);
-    assert_eq!(
-        admin.request("GET", &detail, Value::Null).await.body["total"],
-        3
-    );
+    let ungrouped = admin.request("GET", &detail, Value::Null).await.body;
+    assert_eq!(ungrouped["total"], 3);
+    let movie = ungrouped["videos"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|file| file["extension"] == "mov")
+        .unwrap();
+    assert!(movie["playback_url"].is_string());
 
     versions.store(true, Ordering::SeqCst);
     assert_eq!(

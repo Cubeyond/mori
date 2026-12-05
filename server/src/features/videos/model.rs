@@ -55,9 +55,18 @@ pub struct Video {
     /// Private preview location; absent values preserve historical video poster paths.
     #[serde(skip_serializing)]
     pub poster_key: Option<String>,
-    /// Motion preview status, independent of the imported original's container.
+    /// Browser-compatible video status, independent of the original's container.
     #[serde(skip_serializing)]
-    pub live_preview: i64,
+    pub playback_status: i64,
+    /// Verified length for single-request playback ranges.
+    #[serde(skip_serializing)]
+    pub playback_size: i64,
+    /// iCloud source resource role, if known.
+    #[serde(skip_serializing)]
+    pub icloud_role: i64,
+    /// Availability of a high-resolution JPEG for a stored photo.
+    #[serde(skip_serializing)]
+    pub photo_preview: i64,
     /// Optional explicit album membership; absent means standalone.
     #[schema(required = true)]
     pub album_id: Option<String>,
@@ -91,10 +100,14 @@ pub struct Video {
     #[sqlx(skip)]
     #[schema(required = true)]
     pub poster_url: Option<String>,
-    /// Browser-compatible motion preview, when available.
+    /// Browser-compatible playback stream, when available.
     #[sqlx(skip)]
     #[serde(skip_serializing_if = "Option::is_none")]
     pub playback_url: Option<String>,
+    /// High-resolution JPEG for viewing a photo in a browser.
+    #[sqlx(skip)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub photo_preview_url: Option<String>,
     /// Other files of this iCloud item that the caller can view.
     #[sqlx(skip)]
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -166,11 +179,18 @@ impl Video {
                 )
             });
         }
-        if self.live_preview == 1 {
+        if self.playback_status == 1 {
             self.playback_url = Some(if admin {
                 format!("/v1/admin/videos/{}/live", self.id)
             } else {
                 format!("/v1/public/live/{}", self.token)
+            });
+        }
+        if self.photo_preview == 1 {
+            self.photo_preview_url = Some(if admin {
+                format!("/v1/admin/videos/{}/photo-preview", self.id)
+            } else {
+                format!("/v1/public/photo-preview/{}", self.token)
             });
         }
         self

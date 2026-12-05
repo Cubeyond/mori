@@ -488,7 +488,7 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * Serve an authenticated browser-compatible Live Photo movie.
+         * Serve an authenticated browser-compatible movie at the existing playback address.
          * @description # Errors
          *     Returns authentication, inaccessible-media, range or storage failures.
          */
@@ -498,11 +498,37 @@ export interface paths {
         delete?: never;
         options?: never;
         /**
-         * Serve an authenticated browser-compatible Live Photo movie.
+         * Serve an authenticated browser-compatible movie at the existing playback address.
          * @description # Errors
          *     Returns authentication, inaccessible-media, range or storage failures.
          */
         head: operations["head_v1_admin_videos_id_live"];
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/admin/videos/{id}/photo-preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Serve a high-resolution JPEG to an authenticated viewer.
+         *     # Errors
+         *     Returns authentication, inaccessible-media, range, or storage failures.
+         */
+        get: operations["get_v1_admin_videos_id_photo_preview"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        /**
+         * Serve a high-resolution JPEG to an authenticated viewer.
+         *     # Errors
+         *     Returns authentication, inaccessible-media, range, or storage failures.
+         */
+        head: operations["head_v1_admin_videos_id_photo_preview"];
         patch?: never;
         trace?: never;
     };
@@ -650,7 +676,7 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * Serve a Live Photo movie only while its corresponding MOV is publicly published.
+         * Serve browser-compatible playback only while its corresponding video is published.
          * @description # Errors
          *     Returns 404 for unpublished movies or invalid tokens, or range and storage failures.
          */
@@ -660,11 +686,37 @@ export interface paths {
         delete?: never;
         options?: never;
         /**
-         * Serve a Live Photo movie only while its corresponding MOV is publicly published.
+         * Serve browser-compatible playback only while its corresponding video is published.
          * @description # Errors
          *     Returns 404 for unpublished movies or invalid tokens, or range and storage failures.
          */
         head: operations["head_v1_public_live_token"];
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/public/photo-preview/{token}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Serve an image preview only while the source is publicly published.
+         *     # Errors
+         *     Returns 404 for inaccessible or unavailable previews, or range and storage failures.
+         */
+        get: operations["get_v1_public_photo_preview_token"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        /**
+         * Serve an image preview only while the source is publicly published.
+         *     # Errors
+         *     Returns 404 for inaccessible or unavailable previews, or range and storage failures.
+         */
+        head: operations["head_v1_public_photo_preview_token"];
         patch?: never;
         trace?: never;
     };
@@ -1269,7 +1321,9 @@ export interface components {
             media_url: string;
             /** @description Display name; uploads receive a fresh server-generated hash. */
             name: string;
-            /** @description Browser-compatible motion preview, when available. */
+            /** @description High-resolution JPEG for viewing a photo in a browser. */
+            photo_preview_url?: string | null;
+            /** @description Browser-compatible playback stream, when available. */
             playback_url?: string | null;
             /**
              * Format: int64
@@ -2124,7 +2178,7 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description Live Photo movie */
+            /** @description Browser-compatible MP4 */
             200: {
                 headers: {
                     [name: string]: unknown;
@@ -2144,7 +2198,47 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description Live Photo movie */
+            /** @description Browser-compatible MP4 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    get_v1_admin_videos_id_photo_preview: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description High-resolution JPEG */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    head_v1_admin_videos_id_photo_preview: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description High-resolution JPEG */
             200: {
                 headers: {
                     [name: string]: unknown;
@@ -2388,7 +2482,7 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description Published Live Photo movie */
+            /** @description Published browser-compatible MP4 */
             200: {
                 headers: {
                     [name: string]: unknown;
@@ -2408,7 +2502,47 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description Published Live Photo movie */
+            /** @description Published browser-compatible MP4 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    get_v1_public_photo_preview_token: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                token: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Published high-resolution JPEG */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    head_v1_public_photo_preview_token: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                token: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Published high-resolution JPEG */
             200: {
                 headers: {
                     [name: string]: unknown;

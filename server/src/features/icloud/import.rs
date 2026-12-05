@@ -6,7 +6,7 @@
 use super::{
     Connection,
     model::{AlbumRule, Optimization},
-    playback, posters,
+    posters, previews,
     worker::{WorkerError, call, directory},
 };
 use crate::{
@@ -199,8 +199,8 @@ async fn sync_album(
             }
         }
         if !page.more {
-            playback::backfill(s, &current.account, &rule.album_id).await?;
-            return posters::backfill(s, &current.account, &rule.album_id).await;
+            posters::backfill(s, &current.account, &rule.album_id).await?;
+            return previews::backfill(s, &current.account, &rule.album_id).await;
         }
     }
 }

@@ -362,7 +362,11 @@ class Connector:
             disk_budget(work, 0)
             return heif_poster(work / "source", work / "poster.jpg")
         if operation == "live_preview":
-            return live_preview(stage_path(request["stage"]))
+            return video_preview(stage_path(request["stage"]), short=True)
+        if operation == "playback_preview":
+            return video_preview(stage_path(request["stage"]), short=False)
+        if operation == "photo_preview":
+            return photo_preview(stage_path(request["stage"]))
         remote = self.reader(request["connection"])
         if operation == "albums":
             return self.response(albums(remote))
@@ -648,28 +652,73 @@ def sha256(path):
         return hashlib.file_digest(file, "sha256").hexdigest()
 
 
-def live_preview(work):
-    """Encode a short browser-compatible movie without touching the stored original."""
+def video_preview(work, short):
+    """Remux or encode a fast-start browser movie alongside the stored original."""
     source = work / "source"
     target = work / "live.mp4"
     tracks, length = get_probe(source)
     track = next((t for t in tracks if t.get("codec_type") == "video"), {})
     width, height = dimensions(track)
-    if not 0 < length <= 12 or not 0 < width * height <= 20_000_000:
+    if not length or (short and length > 12) or not 0 < width * height <= 20_000_000:
         return False
-    limit = 12 * 1024**2
+    limit = 12 * 1024**2 if short else min(512 * 1024**2, int(length * 400_000) + 4 * 1024**2)
     disk_budget(work, limit)
-    options = [
-        "-map", "0:v:0", "-map", "0:a:0?", "-map_metadata", "-1", "-map_chapters", "-1",
-        "-vf", "scale=w='min(1280,iw)':h='min(1280,ih)':force_original_aspect_ratio=decrease:force_divisible_by=2,setsar=1",
+    common = ["-map", "0:v:0", "-map", "0:a:0?", "-map_metadata", "-1", "-map_chapters", "-1"]
+    output = ["-movflags", "+faststart", "-fs", str(limit)]
+    hdr = track.get("color_transfer") in ("smpte2084", "arib-std-b67")
+    if (not short and not hdr and track.get("codec_name") == "h264"
+            and track.get("pix_fmt") in ("yuv420p", "yuvj420p")
+            and source.stat().st_size < min(limit, 24 * 1024**2)
+            and all(t.get("codec_type") != "audio" or t.get("codec_name") == "aac" for t in tracks)
+            and ffmpeg(source, target, [*common, "-c", "copy", *output], 20)
+            and complete_movie(target, length, limit)):
+        return True
+    scale = ("scale=w='min(1280,iw)':h='min(1280,ih)':"
+             "force_original_aspect_ratio=decrease:force_divisible_by=2,setsar=1")
+    if hdr:
+        scale += (",zscale=transfer=linear:npl=100,format=gbrpf32le,"
+                  "tonemap=tonemap=hable:desat=0,"
+                  "zscale=primaries=bt709:transfer=bt709:matrix=bt709:range=tv,format=yuv420p")
+    encode = [
+        "-vf", scale,
         "-fpsmax", "30", "-c:v", "libx264", "-preset", "veryfast", "-crf", "23",
-        "-pix_fmt", "yuv420p", "-maxrate", "4M", "-bufsize", "8M", "-c:a", "aac", "-ac", "2",
-        "-movflags", "+faststart", "-fs", str(limit),
+        "-pix_fmt", "yuv420p", "-maxrate", "2500k", "-bufsize", "5M", "-c:a", "aac", "-ac", "2",
     ]
-    if ffmpeg(source, target, options, 40):
-        output_tracks, output_length = get_probe(target)
-        if output_tracks and abs(output_length - length) < 0.5 and 16 <= target.stat().st_size <= limit:
-            return True
+    if hdr:
+        encode.extend(["-color_primaries", "bt709", "-color_trc", "bt709", "-colorspace", "bt709"])
+    if (ffmpeg(source, target, [*common, *encode, *output], 40 if short else VIDEO_TIMEOUT)
+            and complete_movie(target, length, limit)):
+        return True
+    target.unlink(missing_ok=True)
+    return False
+
+
+def complete_movie(target, duration, limit):
+    """Reject truncated output or output without a browser-compatible video track."""
+    tracks, length = get_probe(target)
+    return (16 <= target.stat().st_size <= limit and abs(length - duration) < 0.5
+            and any(t.get("codec_type") == "video" and t.get("codec_name") == "h264" for t in tracks))
+
+
+def photo_preview(work):
+    """Export a high-resolution progressive JPEG within the HEIF decode budget."""
+    target = work / "photo.jpg"
+    source = work / "source"
+    limit = 8 * 1024**2
+    disk_budget(work, limit)
+    try:
+        width, height = heif_dimensions(source)
+        if 0 < width * height <= 50_000_000:
+            subprocess.run(
+                ["vipsthumbnail", "--vips-concurrency=1", "--size", "3200x3200>",
+                 "--export-profile", "srgb", "--output", f"{target}[Q=94,optimize-coding,interlace,strip]", str(source)],
+                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL, timeout=35, check=True,
+            )
+            if 4 <= target.stat().st_size <= limit:
+                return True
+    except (OSError, subprocess.SubprocessError, ValueError, TypeError):
+        pass
     target.unlink(missing_ok=True)
     return False
 
@@ -685,18 +734,22 @@ def identify(remote, request):
         shutil.rmtree(work, ignore_errors=True)
 
 
+def heif_dimensions(source):
+    """Inspect the primary HEIF image before allowing a bounded decode."""
+    header = subprocess.run(
+        ["vipsheader", "-a", str(source)], stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=5, check=True,
+    ).stdout
+    if b"vips-loader: heifload" not in header:
+        return 0, 0
+    return tuple(int(re.search(rb"(?m)^" + name + rb": (\d+)$", header)[1]) for name in (b"width", b"height"))
+
+
 def heif_poster(source, poster):
     """Read the primary HEIF image with a pixel limit and write a small JPEG."""
     width = height = 0
     try:
-        header = subprocess.run(
-            ["vipsheader", "-a", str(source)], stdin=subprocess.DEVNULL,
-            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=5, check=True,
-        ).stdout
-        if b"vips-loader: heifload" not in header:
-            return {"width": width, "height": height, "poster": False}
-        width = int(re.search(rb"(?m)^width: (\d+)$", header)[1])
-        height = int(re.search(rb"(?m)^height: (\d+)$", header)[1])
+        width, height = heif_dimensions(source)
         if 0 < width * height <= 50_000_000:
             subprocess.run(
                 ["vipsthumbnail", "--vips-concurrency=1", "--size", "512x512",

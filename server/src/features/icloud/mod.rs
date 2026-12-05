@@ -5,10 +5,10 @@
 
 mod import;
 mod model;
-/// Browser-compatible motion previews for imported Live Photos.
-mod playback;
 /// Backfill missing HEIF previews from completed private imports.
 mod posters;
+/// Browser-compatible viewing copies of imported media.
+mod previews;
 mod worker;
 
 use self::{

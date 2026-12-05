@@ -153,11 +153,12 @@
       if (
         !busy &&
         !document.hidden &&
+        document.querySelector('dialog[open]') === null &&
         controller !== undefined &&
         album !== null
       )
         void load(controller.signal, false, true);
-    }, 15000);
+    }, 30000);
     return () => {
       clearInterval(timer);
     };

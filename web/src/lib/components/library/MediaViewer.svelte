@@ -12,14 +12,15 @@
     Minus,
     ChevronLeft,
     ChevronRight,
-    CirclePlay,
     Ellipsis,
+    Layers,
     RotateCcw,
   } from '@lucide/svelte';
   import type { MediaItem } from '#lib/api/client';
   import { lockPageScroll } from '#lib/features/dialog';
   import type { View, ZoomControls } from '#lib/features/lightbox';
   import Player from '../Player.svelte';
+  import PlayIndicator from './PlayIndicator.svelte';
   import ZoomViewport from './ZoomViewport.svelte';
   /** Navigation is bounded to this gallery's loaded and visible media. */
   let {
@@ -50,8 +51,10 @@
       : undefined,
   );
   const video = $derived(chosen?.media ?? item);
+  let versionsMenu: HTMLDetailsElement | undefined = $state();
   /** Make an alternate the active file without changing the gallery's position. */
   function choose(version: string): void {
+    if (versionsMenu !== undefined) versionsMenu.open = false;
     selected = version === item.id ? undefined : { item: item.id, version };
   }
   /** Keep file-specific administration available from the selected version. */
@@ -67,6 +70,11 @@
     usePreview = $state(false),
     loading = $state(true),
     retry = $state(0);
+  const imageSource = $derived(
+    usePreview
+      ? (video.poster_url ?? video.media_url)
+      : (video.photo_preview_url ?? video.media_url),
+  );
   let exitedAt = Number.NEGATIVE_INFINITY;
   let notice = $state(''),
     expanded = $state(false);
@@ -121,7 +129,7 @@
     if (
       !usePreview &&
       video.poster_url !== null &&
-      video.poster_url !== video.media_url
+      video.poster_url !== imageSource
     ) {
       usePreview = true;
       return;
@@ -169,7 +177,9 @@
       event.metaKey ||
       event.altKey ||
       !(event.target instanceof Element) ||
-      event.target.closest('input,select,textarea,.player button,a') !== null
+      event.target.closest(
+        'input,textarea,.photo-versions,.player button,a',
+      ) !== null
     )
       return;
     if (event.key === '+' || event.key === '=') {
@@ -277,39 +287,41 @@
       <span class="position" aria-live="polite">{position}</span>
       <div class="media-tools">
         {#if alternatives.length > 0}
-          <select
-            aria-label="Photo version"
-            value={chosen?.role === 'live' ? item.id : video.id}
-            onchange={(event) => {
-              choose(event.currentTarget.value);
-            }}
-          >
-            <option value={item.id}>Current</option>
-            {#each alternatives as variant (variant.media.id)}
-              <option value={variant.media.id}>
-                {variant.role === 'original'
-                  ? 'Original'
-                  : variant.role === 'raw'
-                    ? 'RAW'
-                    : 'Edited'}
-              </option>
-            {/each}
-          </select>
-        {/if}
-        {#if live !== undefined}
-          <button
-            type="button"
-            title={chosen?.role === 'live'
-              ? 'Show still photo'
-              : 'Play Live Photo'}
-            aria-label={chosen?.role === 'live'
-              ? 'Show still photo'
-              : 'Play Live Photo'}
-            aria-pressed={chosen?.role === 'live'}
-            onclick={() => {
-              choose(chosen?.role === 'live' ? item.id : live.media.id);
-            }}><CirclePlay size={21} /></button
-          >
+          {#key item.id}
+            <details class="photo-versions" bind:this={versionsMenu}>
+              <summary aria-label="Photo versions" title="Photo versions"
+                ><Layers size={21} /></summary
+              >
+              <div class="version-options">
+                <button
+                  type="button"
+                  aria-pressed={chosen === undefined}
+                  onclick={() => {
+                    choose(item.id);
+                  }}
+                >
+                  {alternatives.some((entry) => entry.role === 'original')
+                    ? 'Edited'
+                    : 'Original'}
+                </button>
+                {#each alternatives as variant (variant.media.id)}
+                  <button
+                    type="button"
+                    aria-pressed={chosen?.media.id === variant.media.id}
+                    onclick={() => {
+                      choose(variant.media.id);
+                    }}
+                  >
+                    {variant.role === 'original'
+                      ? 'Original'
+                      : variant.role === 'raw'
+                        ? 'RAW'
+                        : 'Edited'}
+                  </button>
+                {/each}
+              </div>
+            </details>
+          {/key}
         {/if}
         {#if chosen !== undefined && onmanage !== undefined}
           <button
@@ -352,36 +364,61 @@
         >
           {#snippet children(transform)}
             {#if video.kind === 'image'}
-              <img
-                src={usePreview
-                  ? (video.poster_url ?? video.media_url)
-                  : video.media_url}
-                alt="Shared media"
-                class:decoded={!loading && !failed}
-                draggable="false"
-                decoding="async"
-                referrerpolicy="no-referrer"
-                style:transform
-                onload={(event) => {
-                  if (event.currentTarget instanceof HTMLImageElement) {
-                    width = event.currentTarget.naturalWidth;
-                    height = event.currentTarget.naturalHeight;
-                  }
-                  loading = false;
-                }}
-                onerror={imageError}
-              />
+              <div class="photo-frame">
+                {#if loading && video.poster_url !== null && video.poster_url !== imageSource}
+                  <img
+                    class="decoded placeholder"
+                    src={video.poster_url}
+                    alt=""
+                    decoding="async"
+                    style:transform
+                  />
+                {/if}
+                <img
+                  src={imageSource}
+                  alt="Shared media"
+                  class:decoded={!loading && !failed}
+                  draggable="false"
+                  decoding="async"
+                  referrerpolicy="no-referrer"
+                  style:transform
+                  onload={(event) => {
+                    if (event.currentTarget instanceof HTMLImageElement) {
+                      width = event.currentTarget.naturalWidth;
+                      height = event.currentTarget.naturalHeight;
+                    }
+                    loading = false;
+                  }}
+                  onerror={imageError}
+                />
+              </div>
             {:else}<Player
                 {video}
                 {transform}
                 onfullscreen={fullscreen}
                 startPlaying={chosen?.role === 'live'}
+                onstill={chosen?.role === 'live'
+                  ? () => {
+                      choose(item.id);
+                    }
+                  : undefined}
               />{/if}
           {/snippet}
         </ZoomViewport>
       {/key}
-      {#if video.kind === 'image' && loading}<span class="loading" role="status"
-          >Loading image…</span
+      {#if live !== undefined && video.kind === 'image'}
+        <button
+          class="live-play"
+          type="button"
+          aria-label="Play Live Photo"
+          onclick={() => {
+            choose(live.media.id);
+          }}><PlayIndicator /></button
+        >
+      {/if}
+      {#if video.kind === 'image' && loading && video.poster_url === null}<span
+          class="loading"
+          role="status">Loading image…</span
         >{/if}
       {#if failed}<div class="unavailable" role="status">
           <p>This browser could not preview this image.</p>
@@ -487,13 +524,42 @@
   .media-tools {
     margin-left: auto;
   }
-  .media-tools select {
-    height: 38px;
-    padding: 0 6px;
-    border: 1px solid #ffffff30;
+  .photo-versions {
+    position: relative;
+  }
+  .photo-versions summary {
+    display: grid;
+    place-items: center;
+    width: 44px;
+    height: 44px;
     border-radius: 7px;
-    color: inherit;
+    list-style: none;
+    cursor: pointer;
+  }
+  .photo-versions summary::-webkit-details-marker {
+    display: none;
+  }
+  .photo-versions summary:hover,
+  .photo-versions[open] summary {
+    background: #ffffff1c;
+  }
+  .version-options {
+    position: absolute;
+    top: calc(100% + 4px);
+    right: 0;
+    display: grid;
+    gap: 2px;
+    min-width: 120px;
+    padding: 4px;
+    border: 1px solid #ffffff30;
+    border-radius: 8px;
     background: #1b1b1b;
+  }
+  .version-options button {
+    width: 100%;
+    height: 38px;
+    justify-content: flex-start;
+    padding: 0 10px;
   }
   .media-tools button[aria-pressed='true'] {
     background: #ffffff20;
@@ -544,6 +610,27 @@
     flex: 1;
     min-height: 0;
     overflow: hidden;
+  }
+  .photo-frame {
+    position: relative;
+    width: 100%;
+    height: 100%;
+  }
+  .photo-frame img.placeholder {
+    position: absolute;
+    inset: 0;
+  }
+  .live-play,
+  .live-play:hover {
+    position: absolute;
+    top: 50%;
+    left: 50%;
+    transform: translate(-50%, -50%);
+    width: 56px;
+    height: 56px;
+    z-index: 2;
+    border-radius: 50%;
+    background: transparent;
   }
   img {
     display: block;
@@ -606,8 +693,7 @@
     font-size: 14px;
   }
   @media (max-width: 480px) {
-    .viewer-toolbar:has(select),
-    .viewer-toolbar:has([aria-pressed]) {
+    .viewer-toolbar:has(.photo-versions) {
       flex-wrap: wrap;
     }
     .is-fullscreen .position {

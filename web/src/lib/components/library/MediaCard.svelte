@@ -57,7 +57,13 @@
       if (status.ready) onopen();
       return;
     }
-    if ('pointerType' in event && event.pointerType === 'touch' && !revealed) {
+    if (
+      'pointerType' in event &&
+      event.pointerType === 'touch' &&
+      !revealed &&
+      video.kind === 'image' &&
+      !livePhoto
+    ) {
       revealed = true;
       return;
     }
@@ -103,13 +109,19 @@
     {#if !status.ready}<span class="processing-status" role="status"
         >{status.label}</span
       >{/if}
-    {#if selection === undefined}<span class="play controls"
-        >{#if video.kind === 'image'}<Expand size={24} />{:else}<Play
-            size={24}
-            fill="currentColor"
-            strokeWidth={1.5}
-          />{/if}</span
-      >
+    {#if selection === undefined && status.ready}
+      {#if video.kind === 'video' || livePhoto}
+        <span class="play" aria-hidden="true"
+          ><Play size={24} fill="currentColor" strokeWidth={1.5} /></span
+        >
+        <span class="media-type" aria-hidden="true"
+          >{livePhoto ? 'Live Photo' : duration}</span
+        >
+      {:else}
+        <span class="play controls" aria-hidden="true"
+          ><Expand size={24} /></span
+        >
+      {/if}
     {/if}
   </button>
   {#if selection === undefined}<div class="actions controls">
@@ -135,9 +147,7 @@
         >{/if}
     </div>
     <div class="details controls">
-      <span>{status.visibility}</span>{#if video.kind === 'video'}<span
-          >{duration}</span
-        >{:else if livePhoto}<span>Live Photo</span>{/if}
+      <span>{status.visibility}</span>
     </div>
   {/if}
   {#if selection !== undefined && status.ready}<span
@@ -262,6 +272,18 @@
     height: 48px;
     background: #0b0b1477;
     border-radius: 50%;
+    pointer-events: none;
+  }
+  .media-type {
+    position: absolute;
+    inset: auto 8px 8px auto;
+    padding: 2px 6px;
+    border-radius: 5px;
+    background: #0b0b14aa;
+    color: #fff;
+    font-size: 12px;
+    font-variant-numeric: tabular-nums;
+    pointer-events: none;
   }
   .details {
     position: absolute;

@@ -157,6 +157,7 @@ async fn completed_upload_preserves_container_and_metadata() {
 async fn private_preview_has_exact_byte_ranges() {
     let media = Media::new(false).await;
     let video = media.ready().await;
+    let (heads, gets) = media.source_reads(&video);
     let response = media
         .content(
             &format!("/v1/admin/videos/{}/content", video.id),
@@ -165,6 +166,7 @@ async fn private_preview_has_exact_byte_ranges() {
         .await;
     assert_eq!(response.status(), StatusCode::PARTIAL_CONTENT);
     assert_eq!(response.headers()["cache-control"], "private, no-store");
+    assert_eq!(media.source_reads(&video), (heads, gets + 1));
     assert_eq!(
         response.into_body().collect().await.unwrap().to_bytes()[..],
         include_bytes!("../fixtures/short.webm")[..16]
