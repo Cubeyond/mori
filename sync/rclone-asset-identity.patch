@@ -15,9 +15,12 @@
 +	}
 @@ -331,0 +337 @@
 +		assetID:     assetID,
-@@ -476 +482,5 @@
+@@ -476 +482,8 @@
 -	metadata := make(fs.Metadata, 5)
-+	metadata := make(fs.Metadata, 7)
++	metadata := make(fs.Metadata, 8)
++	if capturedAt := o.modTime.UnixMilli(); capturedAt != 0 {
++		metadata["mori-icloud-captured-at"] = strconv.FormatInt(capturedAt, 10)
++	}
 +	if o.assetID != "" {
 +		metadata["mori-icloud-asset"] = o.assetID
 +		metadata["mori-icloud-resource"] = o.resourceKey

@@ -17,7 +17,7 @@ use crate::{
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use sqlx::FromRow;
+use sqlx::{FromRow, SqliteConnection};
 use std::{path::Path, time::Duration};
 
 /// File metadata from the selected album, without loading its content.
@@ -33,6 +33,8 @@ struct Asset {
     apple_id: Option<String>,
     /// The `CloudKit` field used to download this file.
     resource: Option<String>,
+    /// Apple asset date in Unix milliseconds, shared by all of its resources.
+    captured_at: Option<i64>,
     /// A second resource in the same inventory can use this item's identity.
     #[serde(default)]
     has_versions: bool,
@@ -44,6 +46,8 @@ struct Origin {
     group: String,
     /// Higher-ranked resources are shown first in the gallery.
     role: crate::features::videos::ICloudRole,
+    /// Capture date assigned by Apple Photos.
+    captured_at: Option<i64>,
 }
 
 impl Origin {
@@ -65,7 +69,23 @@ impl Origin {
         Some(Self {
             group: hash(&json!([current.account, zone, apple_id])),
             role,
+            captured_at: asset.captured_at,
         })
+    }
+
+    /// Apply Apple date corrections to all stored variants of the identified item.
+    async fn save_capture(&self, db: &mut SqliteConnection) -> Result<()> {
+        if let Some(date) = self.captured_at {
+            sqlx::query(
+                "UPDATE videos SET captured_at=? WHERE icloud_asset=? AND captured_at IS NOT ?",
+            )
+            .bind(date)
+            .bind(&self.group)
+            .bind(date)
+            .execute(db)
+            .await?;
+        }
+        Ok(())
     }
 }
 
@@ -249,28 +269,20 @@ async fn process(
     .await
     .map_err(|_| WorkerError::Unavailable)?;
     if let Some(linked) = seen {
-        if let Some(origin) = origin.filter(|_| !linked && asset.has_versions) {
-            let stage = hash(&json!(["identify", current.account, fingerprint]));
-            let digest: String = current
-                .request_provider(
-                    s,
-                    json!({
-                        "op":"identify","stage":stage,"album":rule.source,"file":asset.path,
-                        "size":asset.size,"max":max,
-                    }),
-                    930,
-                )
-                .await?;
-            record_seen(
+        if let Some(origin) = &origin {
+            refresh_seen(
                 s,
-                &current.account,
-                &rule.album_id,
-                &fingerprint,
-                &digest,
-                Some(&origin),
+                current,
+                rule,
+                asset,
+                origin,
+                SeenAsset {
+                    linked,
+                    fingerprint: &fingerprint,
+                    max,
+                },
             )
-            .await
-            .map_err(|_| WorkerError::Unavailable)?;
+            .await?;
         }
         return Ok(false);
     }
@@ -300,6 +312,61 @@ async fn process(
     .await
     .map_err(|_| WorkerError::Unavailable)?;
     Ok(imported)
+}
+
+/// Stored identity and transfer limits for one previously processed provider file.
+struct SeenAsset<'a> {
+    /// An earlier run attached an Apple asset ID to this import.
+    linked: bool,
+    /// Previously seen provider listing fingerprint.
+    fingerprint: &'a str,
+    /// Maximum bytes allowed for the source.
+    max: i64,
+}
+
+/// Backfill old rows by source digest and update already linked rows from metadata alone.
+async fn refresh_seen(
+    s: &AppState,
+    current: &mut Connection,
+    rule: &AlbumRule,
+    asset: &Asset,
+    origin: &Origin,
+    seen: SeenAsset<'_>,
+) -> std::result::Result<(), WorkerError> {
+    if seen.linked {
+        if origin.captured_at.is_some() {
+            let mut db = s.db.acquire().await.map_err(|_| WorkerError::Unavailable)?;
+            origin
+                .save_capture(&mut db)
+                .await
+                .map_err(|_| WorkerError::Unavailable)?;
+        }
+        return Ok(());
+    }
+    if !asset.has_versions && origin.captured_at.is_none() {
+        return Ok(());
+    }
+    let stage = hash(&json!(["identify", current.account, seen.fingerprint]));
+    let digest: String = current
+        .request_provider(
+            s,
+            json!({
+                "op":"identify","stage":stage,"album":rule.source,"file":asset.path,
+                "size":asset.size,"max":seen.max,
+            }),
+            930,
+        )
+        .await?;
+    record_seen(
+        s,
+        &current.account,
+        &rule.album_id,
+        seen.fingerprint,
+        &digest,
+        Some(origin),
+    )
+    .await
+    .map_err(|_| WorkerError::Unavailable)
 }
 
 /// Hash stable structured input without path-separator ambiguity.
@@ -381,7 +448,7 @@ async fn record_seen(
 ) -> Result<()> {
     let mut tx = s.db.begin().await?;
     let linked = if let Some(origin) = origin {
-        sqlx::query(
+        let attached = sqlx::query(
             "UPDATE videos SET icloud_asset=coalesce(icloud_asset,?),
              icloud_role=CASE WHEN icloud_asset IS NULL THEN ? ELSE icloud_role END
              WHERE id=(SELECT video_id FROM icloud_imports WHERE account=? AND album_id=? AND digest=?)",
@@ -393,7 +460,11 @@ async fn record_seen(
         .bind(digest)
         .execute(&mut *tx)
         .await?
-        .rows_affected() != 0
+        .rows_affected() != 0;
+        if attached {
+            origin.save_capture(&mut tx).await?;
+        }
+        attached
     } else {
         false
     };

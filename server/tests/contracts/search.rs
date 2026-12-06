@@ -7,6 +7,46 @@ use axum::http::StatusCode;
 use serde_json::Value;
 
 #[tokio::test]
+/// iCloud chronological order applies before pagination to both album endpoints.
+async fn icloud_album_orders_oldest_first() {
+    let (state, router, _directory) = setup().await;
+    sqlx::query("INSERT INTO albums(id,name,slug,created_at,visibility) VALUES('dates','Dates','dates',0,'public')")
+        .execute(&state.db).await.unwrap();
+    sqlx::query("INSERT INTO icloud_albums(source,album_id) VALUES('PrimarySync/Dates','dates')")
+        .execute(&state.db)
+        .await
+        .unwrap();
+    for (name, created, captured) in [
+        ("older", 2, 5000),
+        ("middle", 1, 5001),
+        ("newer", 3, 5002),
+        ("undated", 6, 0),
+    ] {
+        sqlx::query("INSERT INTO videos(id,token,name,album_id,visibility,state,size,created_at,captured_at) VALUES(?,?,?,'dates','public','published',1,?,NULLIF(?,0))")
+            .bind(name).bind(name).bind(name).bind(created).bind(captured).execute(&state.db).await.unwrap();
+    }
+    for (client, path) in [
+        (Client::admin(&router).await, "/v1/admin/albums/dates"),
+        (Client::visitor(&router), "/v1/albums/dates"),
+    ] {
+        for (offset, name) in ["older", "middle", "newer", "undated"]
+            .into_iter()
+            .enumerate()
+        {
+            let page = client
+                .request(
+                    "GET",
+                    &format!("{path}?limit=1&offset={offset}"),
+                    Value::Null,
+                )
+                .await;
+            assert_eq!(page.body["videos"][0]["id"], name);
+            assert_eq!(page.body["has_more"], offset < 3);
+        }
+    }
+}
+
+#[tokio::test]
 /// Names beyond the first page are searchable; literal wildcard characters remain literal.
 async fn search_counts_all_pages_and_escapes_patterns() {
     let (state, router, _directory) = setup().await;

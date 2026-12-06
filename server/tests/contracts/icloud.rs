@@ -54,7 +54,7 @@ async fn provider(
                 assert_eq!(request["connection"]["session"]["region"], "china");
                 json!({"value":[{"path":"PrimarySync/Trips","name":"Trips"}],"session":null})
             }
-            "files" => inventory(versions.as_deref()),
+            "files" => inventory(versions.as_deref(), downloads.load(Ordering::SeqCst) != 0),
             "prepare" => {
                 downloads.fetch_add(1, Ordering::SeqCst);
                 if versions.is_none() {
@@ -145,7 +145,7 @@ fn source_bytes(path: &str) -> (&'static [u8], &'static str) {
 }
 
 /// Switch the same files from the legacy worker schema to version-aware metadata.
-fn inventory(versions: Option<&AtomicBool>) -> Value {
+fn inventory(versions: Option<&AtomicBool>, previously_imported: bool) -> Value {
     let mut assets = vec![];
     for (path, resource) in [
         ("IMG_1234.heic", "resOriginalRes"),
@@ -153,10 +153,11 @@ fn inventory(versions: Option<&AtomicBool>) -> Value {
         ("IMG_1234.MOV", "resOriginalVidComplRes"),
     ] {
         let mut asset = json!({"path":path,"size":source_bytes(path).0.len(),"modified":"2026-10-31T00:00:00Z"});
-        if versions.is_some_and(|flag| flag.load(Ordering::SeqCst)) {
+        if versions.map_or(previously_imported, |flag| flag.load(Ordering::SeqCst)) {
             asset["apple_id"] = json!("apple-master");
             asset["resource"] = json!(resource);
-            asset["has_versions"] = json!(true);
+            asset["captured_at"] = json!(1_709_251_200_123_i64);
+            asset["has_versions"] = json!(versions.is_some());
         }
         assets.push(asset);
         if versions.is_none() {
@@ -259,6 +260,7 @@ async fn icloud_import_uses_existing_album_and_durable_deduplication() {
         StatusCode::ACCEPTED
     );
     assert_eq!(completed(&admin, top).await["skipped"], 1);
+    verify_capture_date(&state, &video).await;
     worker.abort();
     let _ = worker.await;
     verify_schedule(&admin, &state, top).await;
@@ -277,6 +279,16 @@ async fn icloud_import_uses_existing_album_and_durable_deduplication() {
         .unwrap();
     assert_eq!(count, 1);
     provider.abort();
+}
+
+/// A previous standalone import gains the exact Apple time on the next pass.
+async fn verify_capture_date(state: &mori::app::AppState, video: &str) {
+    let date: i64 = sqlx::query_scalar("SELECT captured_at FROM videos WHERE id=?")
+        .bind(video)
+        .fetch_one(&state.db)
+        .await
+        .unwrap();
+    assert_eq!(date, 1_709_251_200_123);
 }
 
 /// Link legacy files by their digests and keep public Live Photo access tied to publication.

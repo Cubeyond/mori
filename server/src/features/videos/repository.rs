@@ -58,10 +58,15 @@ pub async fn collection(state: &AppState, scope: Collection<'_>, page: &Page) ->
     constrain(&mut count, scope, &pattern);
     let mut tx = state.db.begin().await?;
     let total: i64 = count.build_query_scalar().fetch_one(&mut *tx).await?;
+    let chronological = chronological_album(&mut tx, scope).await?;
     let limit =
         i64::try_from(page.limit()).map_err(|_| bad("Page size exceeds the supported range"))?;
     query
-        .push(" ORDER BY created_at DESC,id DESC LIMIT ")
+        .push(if chronological {
+            " ORDER BY COALESCE(v.captured_at,v.created_at * 1000),v.id LIMIT "
+        } else {
+            " ORDER BY v.created_at DESC,v.id DESC LIMIT "
+        })
         .push_bind(limit + 1)
         .push(" OFFSET ")
         .push_bind(page.offset());
@@ -82,6 +87,22 @@ pub async fn collection(state: &AppState, scope: Collection<'_>, page: &Page) ->
             .collect(),
         has_more,
     })
+}
+
+/// Keep capture order for an iCloud album even after its source is disconnected.
+async fn chronological_album(db: &mut SqliteConnection, scope: Collection<'_>) -> Result<bool> {
+    let id = match scope {
+        Collection::Album(id) | Collection::PublicAlbum(id) => id,
+        Collection::Library => return Ok(false),
+    };
+    Ok(sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM icloud_albums WHERE album_id=?
+         UNION ALL SELECT 1 FROM icloud_imports WHERE album_id=?)",
+    )
+    .bind(id)
+    .bind(id)
+    .fetch_one(db)
+    .await?)
 }
 
 /// Apply identical visibility and literal-name predicates to counts and result pages.

@@ -327,10 +327,13 @@ class Connector:
                 if item.get("IsDir") or not valid_path(item["Path"]):
                     continue
                 metadata = item.get("Metadata") or {}
+                captured = metadata.get("mori-icloud-captured-at", "")
+                capture_time = int(captured) if isinstance(captured, str) and re.fullmatch(r"-?[0-9]{1,15}", captured) else None
                 items.append({"path": item["Path"], "size": item["Size"],
                               "modified": item.get("ModTime") or "",
                               "apple_id": metadata.get("mori-icloud-asset"),
-                              "resource": metadata.get("mori-icloud-resource")})
+                              "resource": metadata.get("mori-icloud-resource"),
+                              "captured_at": capture_time})
             counts = Counter(item["apple_id"] for item in items if item["apple_id"])
             for item in items:
                 item["has_versions"] = counts[item["apple_id"]] > 1
